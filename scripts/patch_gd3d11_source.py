@@ -231,7 +231,7 @@ def patch_graphics_engine(gd3d11_root: Path) -> list[str]:
     else:
         errors.append("Anchor not found: D3D11GraphicsEngine::OnStartWorldRendering")
 
-    // Hook 4: D3D11GraphicsEngine::Present -> Top-level hook right BEFORE SwapChain->Present!
+    # Hook 4: D3D11GraphicsEngine::Present -> Top-level hook right BEFORE SwapChain->Present!
     # We replace SwapChain->Present(...) with (g2OverdrivePresented ? S_OK : SwapChain->Present(...))
     # so ALL post-Present cleanup and HDRBackBuffer clearing inside GD3D11 still executes every frame!
     m_present_sig = re.search(r"XRESULT\s+D3D11GraphicsEngine::Present\s*\([^)]*\)", text)
