@@ -171,7 +171,7 @@ bool BridgeCore::ConfigureHostSurfaces(
     shm->surface.ringSlots = ipc::kRingBufferCount;
     shm->surface.generationId = sharedRing_.GetGenerationId();
 
-    return host_.SendCommandAndWait(ipc::HostCommand::Configure, 5000);
+    return host_.SendCommandAndWait(ipc::HostCommand::Configure, 15000);
 }
 
 void BridgeCore::Shutdown() {
