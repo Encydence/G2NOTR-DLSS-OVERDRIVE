@@ -443,8 +443,13 @@ bool StreamlineEngine::EvaluateDlssSuperResolution(
 
     const sl::DLSSPreset preset = ToSlDlssPreset(static_cast<ipc::DlssPreset>(settings.dlssPreset));
 
+    // If the game rendered at full native output resolution (1:1), use DLAA so
+    // Streamline DLSS accepts the input dimensions without eErrorInvalidParameter.
+    const bool isNativeInput = (renderWidth == outputWidth && renderHeight == outputHeight);
+    const sl::DLSSMode effectiveSlMode = isNativeInput ? sl::DLSSMode::eDLAA : ToSlDlssMode(mode);
+
     sl::DLSSOptions opt{};
-    opt.mode = ToSlDlssMode(mode);
+    opt.mode = effectiveSlMode;
     opt.outputWidth = outputWidth;
     opt.outputHeight = outputHeight;
     opt.sharpness = settings.dlssSharpness;
@@ -457,7 +462,15 @@ bool StreamlineEngine::EvaluateDlssSuperResolution(
     opt.ultraPerformancePreset = preset;
     opt.ultraQualityPreset     = preset;
 
-    if (fnDLSSSetOptions_(viewport_, opt) != sl::Result::eOk) {
+    const sl::Result optRes = fnDLSSSetOptions_(viewport_, opt);
+    if (optRes != sl::Result::eOk) {
+        static bool s_loggedOptErr = false;
+        if (!s_loggedOptErr) {
+            s_loggedOptErr = true;
+            G2_LOG_WARN("slDLSSSetOptions failed: res=%d (mode=%u, %ux%u -> %ux%u)",
+                static_cast<int>(optRes), static_cast<unsigned>(effectiveSlMode),
+                renderWidth, renderHeight, outputWidth, outputHeight);
+        }
         return false;
     }
 
@@ -481,7 +494,13 @@ bool StreamlineEngine::EvaluateDlssSuperResolution(
     }
 
     const sl::BaseStructure* inputs[1] = { &viewport_ };
-    if (fnEvaluateFeature_(sl::kFeatureDLSS, *frameToken_, inputs, 1, cmdList) != sl::Result::eOk) {
+    const sl::Result evalRes = fnEvaluateFeature_(sl::kFeatureDLSS, *frameToken_, inputs, 1, cmdList);
+    if (evalRes != sl::Result::eOk) {
+        static bool s_loggedEvalErr = false;
+        if (!s_loggedEvalErr) {
+            s_loggedEvalErr = true;
+            G2_LOG_WARN("slEvaluateFeature(DLSS) failed: res=%d", static_cast<int>(evalRes));
+        }
         return false;
     }
 

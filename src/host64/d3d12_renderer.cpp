@@ -54,6 +54,7 @@ bool D3D12Renderer::Initialize(const std::wstring& hostDir, const std::wstring& 
     wc.cbSize = sizeof(wc);
     wc.lpfnWndProc = PresentWndProc;
     wc.hInstance = GetModuleHandleW(nullptr);
+    wc.hbrBackground = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
     wc.lpszClassName = kPresentWndClass;
     RegisterClassExW(&wc);
 
@@ -205,13 +206,17 @@ bool D3D12Renderer::CreateDeviceForLuid(LUID targetLuid) {
 bool D3D12Renderer::CreateOrUpdatePresentWindow(HWND gameHwnd) {
     gameHwnd_ = gameHwnd;
     if (!presentHwnd_) {
+        // CRITICAL: Never pass another process's HWND (gameHwnd_) as hWndParent!
+        // Cross-process owner HWNDs attach input queues and synchronously SendMessage
+        // to Gothic2.exe's UI thread (which is waiting on Configure), causing a deadlock.
+        // Also do NOT set WS_EX_NOREDIRECTIONBITMAP with CreateSwapChainForHwnd.
         presentHwnd_ = CreateWindowExW(
-            WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP,
+            WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW,
             kPresentWndClass,
             L"G2NOTR_DLSS_OVERDRIVE_Present",
             WS_POPUP,
             0, 0, 1280, 720,
-            gameHwnd_,
+            nullptr,
             nullptr,
             GetModuleHandleW(nullptr),
             nullptr);
@@ -344,10 +349,8 @@ bool D3D12Renderer::CreateOrRecreateSwapChain(
         return false;
     }
 
-    // Upgrade SwapChain through Streamline if needed so DLSS-G hooks Present cleanly
-    void* scRaw = swapChain_.Detach();
-    streamline_.UpgradeInterface(&scRaw);
-    swapChain_.Attach(static_cast<IDXGISwapChain4*>(scRaw));
+    // Note: factory_ was created through sl.interposer.dll's CreateDXGIFactory2,
+    // so swapChain_ is already proxied by Streamline (slHookCreateSwapChainForHwnd).
 
     UINT csSupport = 0;
     if (SUCCEEDED(swapChain_->CheckColorSpaceSupport(desiredColorSpace, &csSupport)) &&
@@ -796,6 +799,15 @@ bool D3D12Renderer::RenderAndPresent(
     outTelemetry.nativeFps = smoothedNativeFps_;
     outTelemetry.presentedFps = smoothedNativeFps_ * static_cast<float>(std::max(1u, caps.dlssgActiveMultiplier));
     outTelemetry.pcLatencyMs = streamline_.QueryAveragePcLatencyMs();
+
+    static bool s_loggedFirstPresent = false;
+    if (!s_loggedFirstPresent) {
+        s_loggedFirstPresent = true;
+        G2_LOG_INFO("First frame presented! render=%ux%u -> output=%ux%u, DLSS=%u, DLSS-G=%u (%ux), HDR=%u",
+            renderWidth_, renderHeight_, outputWidth_, outputHeight_,
+            outTelemetry.dlssActive, outTelemetry.dlssgActive, outTelemetry.dlssgActiveMultiplier,
+            outTelemetry.activeHdrMode);
+    }
 
     return true;
 }
