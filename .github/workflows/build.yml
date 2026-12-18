@@ -8,7 +8,8 @@ on:
   workflow_dispatch:
 
 jobs:
-  build-windows:
+  build-overdrive-core:
+    name: Build Bridge32 (x86) + Streamline Host64 (x64)
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -31,7 +32,7 @@ jobs:
           cmake -S . -B build/x64 -A x64 -DUSE_OFFICIAL_STREAMLINE_SDK=ON
           cmake --build build/x64 --config Release --parallel
 
-      - name: Package Release Artifacts
+      - name: Package Core Release Artifacts
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist/streamline | Out-Null
@@ -42,10 +43,114 @@ jobs:
           Copy-Item config/G2NOTR_DLSS_OVERDRIVE.ini dist/
           Copy-Item include/g2_dlss_api.h dist/gd3d11_integration/
           Copy-Item -Recurse gd3d11_integration/* dist/gd3d11_integration/
-          Compress-Archive -Path dist/* -DestinationPath G2NOTR-DLSS-OVERDRIVE-release.zip -Force
+          Compress-Archive -Path dist/* -DestinationPath G2NOTR-DLSS-OVERDRIVE-core.zip -Force
 
-      - name: Upload Build Artifact
+      - name: Upload Core Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: G2NOTR-DLSS-OVERDRIVE-release
-          path: G2NOTR-DLSS-OVERDRIVE-release.zip
+          name: G2NOTR-DLSS-OVERDRIVE-core
+          path: G2NOTR-DLSS-OVERDRIVE-core.zip
+
+  build-gd3d11-g2:
+    name: Build Patched SaiyansKing GD3D11 (ddraw.dll for G2 NotR)
+    needs: build-overdrive-core
+    runs-on: windows-latest
+    steps:
+      - name: Checkout G2NOTR-DLSS-OVERDRIVE
+        uses: actions/checkout@v4
+
+      - name: Download Core Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: G2NOTR-DLSS-OVERDRIVE-core
+          path: core_pkg
+
+      - name: Clone SaiyansKing/GD3D11
+        shell: pwsh
+        run: |
+          git clone --depth 1 --recurse-submodules https://github.com/SaiyansKing/GD3D11.git external/GD3D11
+
+      - name: Patch SaiyansKing/GD3D11 with G2NOTR-DLSS-OVERDRIVE Hooks
+        shell: pwsh
+        run: |
+          python scripts/patch_gd3d11_source.py --gd3d11-dir external/GD3D11 --overdrive-dir .
+
+      - name: Build Patched GD3D11 (Win32 Gothic 2 NotR)
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.Component.MSBuild -property installationPath
+          $msbuild = Join-Path $vsPath "MSBuild\Current\Bin\MSBuild.exe"
+          if (-not (Test-Path $msbuild)) {
+            $msbuild = Join-Path $vsPath "MSBuild\Current\Bin\amd64\MSBuild.exe"
+          }
+          Write-Host "Using MSBuild: $msbuild"
+
+          # Detect available PlatformToolset (prefer v143 if installed, otherwise v145 on VS 2026)
+          $vcPlatformRoot = Join-Path $vsPath "MSBuild\Microsoft\VC"
+          $toolsetDirs = Get-ChildItem -Path $vcPlatformRoot -Recurse -Directory -Filter "v14*" -ErrorAction SilentlyContinue |
+            Select-Object -ExpandProperty Name -Unique | Sort-Object -Descending
+          Write-Host "Available PlatformToolsets: $($toolsetDirs -join ', ')"
+          $selectedToolset = if ($toolsetDirs -contains "v143") { "v143" } elseif ($toolsetDirs.Count -gt 0) { $toolsetDirs[0] } else { "" }
+
+          $vcxproj = "external\GD3D11\D3D11Engine\D3D11Engine.vcxproj"
+          $sln = Get-ChildItem -Path "external\GD3D11" -Filter "*.sln" | Select-Object -First 1
+          $targetProj = if ($sln) { $sln.FullName } else { (Resolve-Path $vcxproj).Path }
+
+          # Prefer Release_AVX2 for Gothic 2 NotR, fallback to Release
+          $projXml = Get-Content -Raw $vcxproj
+          $config = if ($projXml -match "<Configuration>Release_AVX2</Configuration>") { "Release_AVX2" } else { "Release" }
+          Write-Host "Building $targetProj | Configuration=$config | Platform=Win32 | PlatformToolset=$selectedToolset"
+
+          $argsList = @(
+            $targetProj,
+            "/m",
+            "/p:Configuration=$config",
+            "/p:Platform=Win32",
+            "/p:WindowsTargetPlatformVersion=10.0"
+          )
+          if ($selectedToolset) {
+            $argsList += "/p:PlatformToolset=$selectedToolset"
+          }
+          & $msbuild @argsList
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Package Complete All-in-One Mod Archive
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path complete_dist/streamline | Out-Null
+          Expand-Archive -Path core_pkg/G2NOTR-DLSS-OVERDRIVE-core.zip -DestinationPath complete_dist -Force
+
+          $ddraw = Get-ChildItem -Path external/GD3D11 -Recurse -Filter "ddraw.dll" |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          if (-not $ddraw) {
+            throw "Compiled ddraw.dll not found under external/GD3D11!"
+          }
+          Write-Host "Packaging compiled ddraw.dll: $($ddraw.FullName)"
+          Copy-Item -Force $ddraw.FullName complete_dist/
+
+          if (Test-Path "external/GD3D11/D3D11Engine/Shaders") {
+            New-Item -ItemType Directory -Force -Path complete_dist/GD3D11/Shaders | Out-Null
+            Copy-Item -Recurse -Force external/GD3D11/D3D11Engine/Shaders/* complete_dist/GD3D11/Shaders/
+          }
+
+          @(
+            "Place official NVIDIA Streamline SDK runtime DLLs (bin/x64/) here:",
+            "  - sl.interposer.dll",
+            "  - sl.common.dll",
+            "  - sl.dlss.dll (and nvngx_dlss.dll)",
+            "  - sl.dlss_g.dll (and nvngx_dlssg.dll)",
+            "  - sl.reflex.dll",
+            "  - sl.pcl.dll",
+            "Download from: https://github.com/NVIDIA-RTX/Streamline/releases"
+          ) | Set-Content -Path complete_dist/streamline/README_PLACE_STREAMLINE_DLLS_HERE.txt
+
+          Compress-Archive -Path complete_dist/* -DestinationPath G2NOTR-DLSS-OVERDRIVE-complete.zip -Force
+
+      - name: Upload Complete Mod Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: G2NOTR-DLSS-OVERDRIVE-complete
+          path: G2NOTR-DLSS-OVERDRIVE-complete.zip
