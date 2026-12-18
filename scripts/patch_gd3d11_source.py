@@ -184,7 +184,11 @@ def patch_graphics_engine(gd3d11_root: Path) -> list[str]:
 
     text = ensure_include(text, '#include <type_traits>')
     text = ensure_include(text, '#include <cmath>')
-    text = ensure_include(text, '#include "G2DLSSIntegration.h"\nstatic bool g2OverdriveWorldRenderedThisFrame = false;')
+    text = ensure_include(
+        text,
+        '#include "G2DLSSIntegration.h"\n'
+        'static bool g2OverdriveWorldRenderedThisFrame = false;',
+    )
 
     # Hook 2: D3D11GraphicsEngine::OnResize -> OnInitialize / OnResize
     resize_span = extract_function_span(text, r"D3D11GraphicsEngine::OnResize\s*\([^)]*\)")
@@ -228,17 +232,39 @@ def patch_graphics_engine(gd3d11_root: Path) -> list[str]:
         errors.append("Anchor not found: D3D11GraphicsEngine::OnStartWorldRendering")
 
     # Hook 4: D3D11GraphicsEngine::Present -> Top-level hook right BEFORE SwapChain->Present!
+    # First inject SEH-protected G2OverdriveSafeReadCamera helper immediately above Present()
+    # (where Engine.h and GothicAPI.h are guaranteed to be included).
+    m_present_sig = re.search(r"XRESULT\s+D3D11GraphicsEngine::Present\s*\([^)]*\)", text)
+    if m_present_sig and "G2OverdriveSafeReadCamera" not in text:
+        helper_fn = (
+            "static bool G2OverdriveSafeReadCamera(\n"
+            "    DirectX::XMFLOAT4X4& outView,\n"
+            "    DirectX::XMFLOAT4X4& outProj,\n"
+            "    DirectX::XMFLOAT3& outPos ) {\n"
+            "    __try {\n"
+            "        if ( !Engine::GAPI ) { return false; }\n"
+            "        DirectX::XMStoreFloat4x4( &outView, Engine::GAPI->GetViewMatrixXM() );\n"
+            "        outProj = Engine::GAPI->GetProjectionMatrix();\n"
+            "        outPos  = Engine::GAPI->GetCameraPosition();\n"
+            "        return true;\n"
+            "    } __except ( EXCEPTION_EXECUTE_HANDLER ) {\n"
+            "        return false;\n"
+            "    }\n"
+            "}\n\n"
+        )
+        line_start = text.rfind("\n", 0, m_present_sig.start()) + 1
+        text = text[:line_start] + helper_fn + text[line_start:]
+
     present_span = extract_function_span(text, r"D3D11GraphicsEngine::Present\s*\([^)]*\)")
     if present_span:
         open_b, close_b = present_span
         body = text[open_b + 1 : close_b]
 
+        print("  [Diagnostics] D3D11GraphicsEngine::Present() body:")
+        for idx, ln in enumerate(body.splitlines()[:80], start=1):
+            print(f"    P{idx}: {ln[:120]}")
+
         # Locate the top-level statement wrapping `SwapChain->Present(...)` (never inside an inner if/else!)
-        # In SaiyansKing/GD3D11:
-        #   if ( ... )
-        #       hr = SwapChain->Present( vsync ? 1 : 0, vsync ? 0 : DXGI_PRESENT_ALLOW_TEARING );
-        #   else
-        #       hr = SwapChain->Present( vsync ? 1 : 0, 0 );
         sc_match = re.search(
             r"([ \t]*if\s*\([^\n]*\)\s*\{?\s*\r?\n[ \t]*hr\s*=\s*SwapChain->Present\s*\()",
             body,
@@ -271,7 +297,7 @@ def patch_graphics_engine(gd3d11_root: Path) -> list[str]:
                 "                g2dlss.OnResize( curW, curH );\n"
                 "            }\n"
                 "        }\n"
-                "        if ( g2dlss.IsActive() && SwapChain && DepthStencilBuffer && Engine::GAPI ) {\n"
+                "        if ( g2dlss.IsActive() && SwapChain && DepthStencilBuffer ) {\n"
                 "            Microsoft::WRL::ComPtr<ID3D11Texture2D> colorTex;\n"
                 "            bool isLinearHdr = false;\n"
                 "            if ( worldRendered && HDRBackBuffer ) {\n"
@@ -279,7 +305,6 @@ def patch_graphics_engine(gd3d11_root: Path) -> list[str]:
                 "                isLinearHdr = (colorTex != nullptr);\n"
                 "            }\n"
                 "            if ( !colorTex ) {\n"
-                "                // Main Menu / Intro / Loading Screen: capture SwapChain backbuffer (sRGB)\n"
                 "                SwapChain->GetBuffer( 0, IID_PPV_ARGS( &colorTex ) );\n"
                 "                isLinearHdr = false;\n"
                 "            }\n"
@@ -288,19 +313,22 @@ def patch_graphics_engine(gd3d11_root: Path) -> list[str]:
                 "                if ( !worldRendered ) {\n"
                 "                    g2dlss.OnBeginFrame();\n"
                 "                }\n"
-                "                DirectX::XMFLOAT4X4 viewMat{};\n"
-                "                DirectX::XMStoreFloat4x4( &viewMat, Engine::GAPI->GetViewMatrixXM() );\n"
-                "                const DirectX::XMFLOAT4X4 projMat = Engine::GAPI->GetProjectionMatrix();\n"
-                "                const DirectX::XMFLOAT3 camPos = Engine::GAPI->GetCameraPosition();\n"
+                "                DirectX::XMFLOAT4X4 viewMat{ 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 };\n"
+                "                DirectX::XMFLOAT4X4 projMat{ 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 };\n"
+                "                DirectX::XMFLOAT3 camPos{ 0.0f, 0.0f, 0.0f };\n"
+                "                bool hasCamera = false;\n"
+                "                if ( worldRendered ) {\n"
+                "                    hasCamera = G2OverdriveSafeReadCamera( viewMat, projMat, camPos );\n"
+                "                }\n"
                 "                const DirectX::XMFLOAT3 camRight{ viewMat._11, viewMat._21, viewMat._31 };\n"
                 "                const DirectX::XMFLOAT3 camUp   { viewMat._12, viewMat._22, viewMat._32 };\n"
                 "                const DirectX::XMFLOAT3 camFwd  { viewMat._13, viewMat._23, viewMat._33 };\n"
-                "                const float vfov = (std::fabs( projMat._22 ) > 1e-4f)\n"
+                "                const float vfov = (hasCamera && std::fabs( projMat._22 ) > 1e-4f)\n"
                 "                    ? (2.0f * std::atan( 1.0f / std::fabs( projMat._22 ) ))\n"
                 "                    : 1.134464f;\n"
                 "                float nearP = 25.0f;\n"
                 "                float farP  = 100000.0f;\n"
-                "                if ( std::fabs( projMat._33 ) > 1e-5f && std::fabs( projMat._33 - 1.0f ) > 1e-6f ) {\n"
+                "                if ( hasCamera && std::fabs( projMat._33 ) > 1e-5f && std::fabs( projMat._33 - 1.0f ) > 1e-6f ) {\n"
                 "                    const float estNear = -projMat._43 / projMat._33;\n"
                 "                    const float estFar  = -projMat._43 / (projMat._33 - 1.0f);\n"
                 "                    if ( estNear > 0.01f && estFar > estNear ) {\n"
@@ -323,7 +351,7 @@ def patch_graphics_engine(gd3d11_root: Path) -> list[str]:
                 "                    vfov,\n"
                 "                    false,\n"
                 "                    isLinearHdr,\n"
-                "                    !worldRendered );\n"
+                "                    !hasCamera );\n"
                 "                if ( presentedByHost ) {\n"
                 "                    return XR_SUCCESS;\n"
                 "                }\n"
