@@ -129,6 +129,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path complete_dist/streamline | Out-Null
+          New-Item -ItemType Directory -Force -Path complete_dist/GD3D11/Shaders | Out-Null
           Expand-Archive -Path core_pkg/G2NOTR-DLSS-OVERDRIVE-core.zip -DestinationPath complete_dist -Force
 
           $ddraw = Get-ChildItem -Path external/GD3D11 -Recurse -Filter "ddraw.dll" |
@@ -139,10 +140,39 @@ jobs:
           Write-Host "Packaging compiled ddraw.dll: $($ddraw.FullName)"
           Copy-Item -Force $ddraw.FullName complete_dist/
 
+          # Copy any companion DLLs from ddraw.dll's build output directory
+          Get-ChildItem -Path $ddraw.DirectoryName -Filter "*.dll" | ForEach-Object {
+            Write-Host "  Companion DLL: $($_.Name)"
+            Copy-Item -Force $_.FullName complete_dist/
+          }
+
+          # Copy GD3D11 runtime assets (AntTweakBar, GFSDK_SSAO, assimp, d3dcompiler, etc.) from repo tree
+          Get-ChildItem -Path external/GD3D11 -Recurse -Include "AntTweakBar.dll","GFSDK_SSAO*.dll","assimp*.dll","d3dcompiler_47.dll","vcomp140.dll" -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -notmatch "x64|amd64" } |
+            Group-Object Name | ForEach-Object {
+              $file = $_.Group[0]
+              Write-Host "  Bundling GD3D11 dependency DLL: $($file.FullName)"
+              Copy-Item -Force $file.FullName complete_dist/
+            }
+
+          $gd3d11DataDirs = @(
+            "external/GD3D11/D3D11Engine/Bin/GD3D11",
+            "external/GD3D11/GD3D11",
+            "external/GD3D11/data"
+          )
+          foreach ($dir in $gd3d11DataDirs) {
+            if (Test-Path $dir) {
+              Write-Host "  Copying GD3D11 asset folder: $dir"
+              Copy-Item -Recurse -Force "$dir/*" complete_dist/GD3D11/
+            }
+          }
+
           if (Test-Path "external/GD3D11/D3D11Engine/Shaders") {
-            New-Item -ItemType Directory -Force -Path complete_dist/GD3D11/Shaders | Out-Null
             Copy-Item -Recurse -Force external/GD3D11/D3D11Engine/Shaders/* complete_dist/GD3D11/Shaders/
           }
+
+          Write-Host "=== Packaged files in complete_dist ==="
+          Get-ChildItem -Recurse complete_dist | Select-Object FullName, Length | Format-Table -AutoSize
 
           @(
             "Place official NVIDIA Streamline SDK runtime DLLs (bin/x64/) here:",
