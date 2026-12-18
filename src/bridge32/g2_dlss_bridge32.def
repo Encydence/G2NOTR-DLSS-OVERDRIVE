@@ -1,0 +1,10 @@
+LIBRARY G2_DLSS_Bridge32
+EXPORTS
+    G2DLSS_Initialize
+    G2DLSS_Shutdown
+    G2DLSS_Resize
+    G2DLSS_BeginFrame
+    G2DLSS_ApplyProjectionJitter
+    G2DLSS_SubmitFrame
+    G2DLSS_GetTelemetry
+    G2DLSS_IsActive

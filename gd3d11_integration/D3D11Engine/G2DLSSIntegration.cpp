@@ -1,0 +1,305 @@
+#include "G2DLSSIntegration.h"
+#include "g2_dlss_api.h"
+
+#include <cstring>
+#include <string>
+#include <vector>
+
+namespace {
+
+std::wstring GetDirFromModule(HMODULE hMod) {
+    wchar_t path[MAX_PATH]{};
+    if (GetModuleFileNameW(hMod, path, MAX_PATH) == 0) {
+        return L"";
+    }
+    std::wstring full(path);
+    const size_t slash = full.find_last_of(L"\\/");
+    return (slash != std::wstring::npos) ? full.substr(0, slash) : L"";
+}
+
+} // namespace
+
+G2DLSSIntegration& G2DLSSIntegration::Instance() {
+    static G2DLSSIntegration instance;
+    return instance;
+}
+
+G2DLSSIntegration::~G2DLSSIntegration() {
+    OnShutdown();
+}
+
+bool G2DLSSIntegration::LoadBridgeDll() {
+    if (bridgeDll_) {
+        return true;
+    }
+
+    // Steam Workshop + Mod Launcher compatible DLL search:
+    //   1) Directory hosting ddraw.dll (e.g. steamapps\workshop\content\39510\<id>\System\)
+    //   2) Gothic2.exe System\ directory
+    //   3) GD3D11\ subfolders of both locations
+    HMODULE selfMod = nullptr;
+    GetModuleHandleExW(
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        reinterpret_cast<LPCWSTR>(&G2DLSSIntegration::Instance),
+        &selfMod);
+
+    const std::wstring ddrawDir = GetDirFromModule(selfMod);
+    const std::wstring exeDir   = GetDirFromModule(nullptr);
+
+    std::vector<std::wstring> candidates;
+    if (!ddrawDir.empty()) {
+        candidates.push_back(ddrawDir + L"\\G2_DLSS_Bridge32.dll");
+        candidates.push_back(ddrawDir + L"\\GD3D11\\G2_DLSS_Bridge32.dll");
+    }
+    if (!exeDir.empty() && exeDir != ddrawDir) {
+        candidates.push_back(exeDir + L"\\G2_DLSS_Bridge32.dll");
+        candidates.push_back(exeDir + L"\\GD3D11\\G2_DLSS_Bridge32.dll");
+    }
+
+    for (const auto& path : candidates) {
+        if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            bridgeDll_ = LoadLibraryExW(
+                path.c_str(),
+                nullptr,
+                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+            if (bridgeDll_) {
+                break;
+            }
+        }
+    }
+
+    if (!bridgeDll_) {
+        bridgeDll_ = LoadLibraryW(L"G2_DLSS_Bridge32.dll");
+    }
+    if (!bridgeDll_) {
+        return false;
+    }
+
+    fnInit_   = reinterpret_cast<PFN_Init>(GetProcAddress(bridgeDll_, "G2DLSS_Initialize"));
+    fnShut_   = reinterpret_cast<PFN_Shut>(GetProcAddress(bridgeDll_, "G2DLSS_Shutdown"));
+    fnResize_ = reinterpret_cast<PFN_Resize>(GetProcAddress(bridgeDll_, "G2DLSS_Resize"));
+    fnBegin_  = reinterpret_cast<PFN_Begin>(GetProcAddress(bridgeDll_, "G2DLSS_BeginFrame"));
+    fnJitter_ = reinterpret_cast<PFN_Jitter>(GetProcAddress(bridgeDll_, "G2DLSS_ApplyProjectionJitter"));
+    fnSubmit_ = reinterpret_cast<PFN_Submit>(GetProcAddress(bridgeDll_, "G2DLSS_SubmitFrame"));
+    fnTelem_  = reinterpret_cast<PFN_Telem>(GetProcAddress(bridgeDll_, "G2DLSS_GetTelemetry"));
+    fnActive_ = reinterpret_cast<PFN_Active>(GetProcAddress(bridgeDll_, "G2DLSS_IsActive"));
+
+    if (!fnInit_ || !fnShut_ || !fnResize_ || !fnBegin_ || !fnSubmit_ || !fnActive_) {
+        UnloadBridgeDll();
+        return false;
+    }
+    return true;
+}
+
+void G2DLSSIntegration::UnloadBridgeDll() {
+    if (bridgeDll_) {
+        FreeLibrary(bridgeDll_);
+        bridgeDll_ = nullptr;
+    }
+    fnInit_ = nullptr;
+    fnShut_ = nullptr;
+    fnResize_ = nullptr;
+    fnBegin_ = nullptr;
+    fnJitter_ = nullptr;
+    fnSubmit_ = nullptr;
+    fnTelem_ = nullptr;
+    fnActive_ = nullptr;
+}
+
+bool G2DLSSIntegration::EnsureUIOverlayTarget(ID3D11Device* device, uint32_t width, uint32_t height) {
+    if (!device || width == 0 || height == 0) {
+        return false;
+    }
+    if (uiOverlayTex_) {
+        D3D11_TEXTURE2D_DESC desc{};
+        uiOverlayTex_->GetDesc(&desc);
+        if (desc.Width == width && desc.Height == height) {
+            return true;
+        }
+    }
+    uiOverlayRtv_.Reset();
+    uiOverlayTex_.Reset();
+
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = width;
+    desc.Height = height;
+    desc.MipLevels = 1;
+    desc.ArraySize = 1;
+    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_DEFAULT;
+    desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+
+    if (FAILED(device->CreateTexture2D(&desc, nullptr, &uiOverlayTex_))) {
+        return false;
+    }
+    if (FAILED(device->CreateRenderTargetView(uiOverlayTex_.Get(), nullptr, &uiOverlayRtv_))) {
+        uiOverlayTex_.Reset();
+        return false;
+    }
+    return true;
+}
+
+bool G2DLSSIntegration::OnInitialize(
+    ID3D11Device* device,
+    ID3D11DeviceContext* context,
+    HWND gameHwnd,
+    uint32_t outputWidth,
+    uint32_t outputHeight) {
+    device_ = device;
+    outputWidth_ = outputWidth;
+    outputHeight_ = outputHeight;
+    renderWidth_ = outputWidth;
+    renderHeight_ = outputHeight;
+
+    if (!LoadBridgeDll()) {
+        return false;
+    }
+
+    if (!fnInit_(device, context, gameHwnd, outputWidth, outputHeight)) {
+        return false;
+    }
+
+    EnsureUIOverlayTarget(device, outputWidth, outputHeight);
+    return true;
+}
+
+void G2DLSSIntegration::OnShutdown() {
+    if (fnShut_) {
+        fnShut_();
+    }
+    savedRtv_.Reset();
+    savedDsv_.Reset();
+    uiOverlayRtv_.Reset();
+    uiOverlayTex_.Reset();
+    device_ = nullptr;
+    UnloadBridgeDll();
+}
+
+void G2DLSSIntegration::OnResize(uint32_t outputWidth, uint32_t outputHeight) {
+    outputWidth_ = outputWidth;
+    outputHeight_ = outputHeight;
+    if (device_) {
+        EnsureUIOverlayTarget(device_, outputWidth, outputHeight);
+    }
+    if (fnResize_) {
+        fnResize_(outputWidth, outputHeight);
+    }
+}
+
+void G2DLSSIntegration::OnBeginFrame() {
+    ++frameIndex_;
+    uiOverlayWrittenThisFrame_ = false;
+    if (!fnBegin_ || !IsActive()) {
+        renderWidth_ = outputWidth_;
+        renderHeight_ = outputHeight_;
+        jitterX_ = 0.0f;
+        jitterY_ = 0.0f;
+        return;
+    }
+    fnBegin_(frameIndex_, &renderWidth_, &renderHeight_, &jitterX_, &jitterY_);
+}
+
+bool G2DLSSIntegration::IsActive() const {
+    return fnActive_ && (fnActive_() != FALSE);
+}
+
+DirectX::XMFLOAT4X4 G2DLSSIntegration::GetJitteredProjection(const DirectX::XMFLOAT4X4& unjitteredProj) const {
+    DirectX::XMFLOAT4X4 result = unjitteredProj;
+    if (fnJitter_ && IsActive() && renderWidth_ > 0 && renderHeight_ > 0) {
+        fnJitter_(reinterpret_cast<float*>(&result), renderWidth_, renderHeight_);
+    }
+    return result;
+}
+
+void G2DLSSIntegration::BeginUIOverlayPass(ID3D11DeviceContext* context) {
+    if (!context || !IsActive() || !uiOverlayRtv_) {
+        return;
+    }
+    context->OMGetRenderTargets(1, &savedRtv_, &savedDsv_);
+    const float clearTransparent[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+    context->ClearRenderTargetView(uiOverlayRtv_.Get(), clearTransparent);
+    ID3D11RenderTargetView* rtv = uiOverlayRtv_.Get();
+    context->OMSetRenderTargets(1, &rtv, nullptr);
+
+    D3D11_VIEWPORT vp{};
+    vp.Width = static_cast<float>(outputWidth_);
+    vp.Height = static_cast<float>(outputHeight_);
+    vp.MinDepth = 0.0f;
+    vp.MaxDepth = 1.0f;
+    context->RSSetViewports(1, &vp);
+
+    uiPassActive_ = true;
+    uiOverlayWrittenThisFrame_ = true;
+}
+
+void G2DLSSIntegration::EndUIOverlayPass(ID3D11DeviceContext* context) {
+    if (!context || !uiPassActive_) {
+        return;
+    }
+    ID3D11RenderTargetView* rtv = savedRtv_.Get();
+    context->OMSetRenderTargets(1, &rtv, savedDsv_.Get());
+    savedRtv_.Reset();
+    savedDsv_.Reset();
+    uiPassActive_ = false;
+}
+
+bool G2DLSSIntegration::SubmitAndPresent(
+    ID3D11Texture2D* hdrBackBufferLinear,
+    ID3D11Texture2D* depthStencilTexture,
+    ID3D11Texture2D* optionalObjectVelocity,
+    const DirectX::XMFLOAT4X4& viewMatrix,
+    const DirectX::XMFLOAT4X4& projMatrixUnjittered,
+    const DirectX::XMFLOAT3& cameraPos,
+    const DirectX::XMFLOAT3& cameraUp,
+    const DirectX::XMFLOAT3& cameraRight,
+    const DirectX::XMFLOAT3& cameraForward,
+    float nearPlane,
+    float farPlane,
+    float fovVerticalRad,
+    bool depthInverted,
+    bool inputIsLinearHdr,
+    bool resetHistory) {
+    if (!fnSubmit_ || !IsActive()) {
+        return false;
+    }
+
+    G2DLSS_FrameSubmitInfo info{};
+    info.frameIndex = frameIndex_;
+    info.sceneHdrColor = hdrBackBufferLinear;
+    info.depthTexture = depthStencilTexture;
+    info.optionalObjectVelocity = optionalObjectVelocity;
+    info.uiOverlayTexture = uiOverlayWrittenThisFrame_ ? uiOverlayTex_.Get() : nullptr;
+
+    std::memcpy(info.viewMatrix, &viewMatrix, sizeof(info.viewMatrix));
+    std::memcpy(info.projMatrixUnjittered, &projMatrixUnjittered, sizeof(info.projMatrixUnjittered));
+
+    info.cameraPos[0] = cameraPos.x;
+    info.cameraPos[1] = cameraPos.y;
+    info.cameraPos[2] = cameraPos.z;
+    info.cameraUp[0] = cameraUp.x;
+    info.cameraUp[1] = cameraUp.y;
+    info.cameraUp[2] = cameraUp.z;
+    info.cameraRight[0] = cameraRight.x;
+    info.cameraRight[1] = cameraRight.y;
+    info.cameraRight[2] = cameraRight.z;
+    info.cameraForward[0] = cameraForward.x;
+    info.cameraForward[1] = cameraForward.y;
+    info.cameraForward[2] = cameraForward.z;
+
+    info.nearPlane = nearPlane;
+    info.farPlane = farPlane;
+    info.fovVerticalRad = fovVerticalRad;
+    info.depthInverted = depthInverted ? 1u : 0u;
+    info.inputIsLinearHdr = inputIsLinearHdr ? 1u : 0u;
+    info.resetHistory = resetHistory ? 1u : 0u;
+
+    return fnSubmit_(&info) != FALSE;
+}
+
+bool G2DLSSIntegration::QueryTelemetry(G2DLSS_Telemetry& outTelemetry) const {
+    if (!fnTelem_) {
+        return false;
+    }
+    return fnTelem_(&outTelemetry) != FALSE;
+}

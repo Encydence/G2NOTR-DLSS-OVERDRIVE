@@ -1,0 +1,159 @@
+#pragma once
+
+#include "shared/ipc_protocol.h"
+
+#include <cmath>
+#include <cstdint>
+#include <algorithm>
+
+namespace g2dlss::math {
+
+// Halton sequence in [0, 1) for base 2 and base 3 (NVIDIA DLSS Programming Guide Section 3.5)
+inline float Halton(uint32_t index, uint32_t base) {
+    float f = 1.0f;
+    float r = 0.0f;
+    while (index > 0) {
+        f /= static_cast<float>(base);
+        r += f * static_cast<float>(index % base);
+        index /= base;
+    }
+    return r;
+}
+
+// Compute recommended DLSS Halton phase count: ceil(8 * (outputWidth / renderWidth)^2)
+inline uint32_t ComputeJitterPhaseCount(uint32_t renderWidth, uint32_t outputWidth) {
+    if (renderWidth == 0 || outputWidth == 0) {
+        return 8;
+    }
+    const float scale = static_cast<float>(outputWidth) / static_cast<float>(renderWidth);
+    const uint32_t phases = static_cast<uint32_t>(std::ceil(8.0f * scale * scale));
+    return std::clamp(phases, 8u, 64u);
+}
+
+// Returns subpixel jitter in render-pixel coordinates [-0.5, +0.5]
+inline void ComputeHaltonJitter(
+    uint64_t frameIndex,
+    uint32_t renderWidth,
+    uint32_t outputWidth,
+    float& outJitterX,
+    float& outJitterY) {
+    const uint32_t phaseCount = ComputeJitterPhaseCount(renderWidth, outputWidth);
+    const uint32_t sampleIdx = static_cast<uint32_t>(frameIndex % phaseCount) + 1u;
+    outJitterX = Halton(sampleIdx, 2) - 0.5f;
+    outJitterY = Halton(sampleIdx, 3) - 0.5f;
+}
+
+// Apply pixel-space jitter to a DirectX row-major left-handed projection matrix
+// Matches GD3D11 / DirectXMath XMFLOAT4X4 row-major convention:
+//   clip.x = x * P._11 + z * P._31
+//   clip.y = y * P._22 + z * P._32
+inline ipc::Float4x4 ApplyProjectionJitterRowMajor(
+    const ipc::Float4x4& proj,
+    float jitterPixelX,
+    float jitterPixelY,
+    uint32_t renderWidth,
+    uint32_t renderHeight) {
+    ipc::Float4x4 out = proj;
+    if (renderWidth > 0 && renderHeight > 0) {
+        out.m[8]  += (2.0f * jitterPixelX) / static_cast<float>(renderWidth);
+        out.m[9]  -= (2.0f * jitterPixelY) / static_cast<float>(renderHeight);
+    }
+    return out;
+}
+
+// Row-major 4x4 matrix multiply: C = A * B
+inline ipc::Float4x4 MultiplyRowMajor(const ipc::Float4x4& a, const ipc::Float4x4& b) {
+    ipc::Float4x4 c{};
+    for (int r = 0; r < 4; ++r) {
+        for (int col = 0; col < 4; ++col) {
+            c.m[r * 4 + col] =
+                a.m[r * 4 + 0] * b.m[0 * 4 + col] +
+                a.m[r * 4 + 1] * b.m[1 * 4 + col] +
+                a.m[r * 4 + 2] * b.m[2 * 4 + col] +
+                a.m[r * 4 + 3] * b.m[3 * 4 + col];
+        }
+    }
+    return c;
+}
+
+// Robust 4x4 general matrix inversion (Gauss-Jordan / cofactor expansion)
+inline bool InvertMatrix4x4(const ipc::Float4x4& src, ipc::Float4x4& invOut) {
+    const float* m = src.m;
+    float inv[16]{};
+
+    inv[0]  =  m[5]*m[10]*m[15] - m[5]*m[11]*m[14] - m[9]*m[6]*m[15] + m[9]*m[7]*m[14] + m[13]*m[6]*m[11] - m[13]*m[7]*m[10];
+    inv[4]  = -m[4]*m[10]*m[15] + m[4]*m[11]*m[14] + m[8]*m[6]*m[15] - m[8]*m[7]*m[14] - m[12]*m[6]*m[11] + m[12]*m[7]*m[10];
+    inv[8]  =  m[4]*m[9]*m[15]  - m[4]*m[11]*m[13] - m[8]*m[5]*m[15] + m[8]*m[7]*m[13] + m[12]*m[5]*m[11] - m[12]*m[7]*m[9];
+    inv[12] = -m[4]*m[9]*m[14]  + m[4]*m[10]*m[13] + m[8]*m[5]*m[14] - m[8]*m[6]*m[13] - m[12]*m[5]*m[10] + m[12]*m[6]*m[9];
+
+    inv[1]  = -m[1]*m[10]*m[15] + m[1]*m[11]*m[14] + m[9]*m[2]*m[15] - m[9]*m[3]*m[14] - m[13]*m[2]*m[11] + m[13]*m[3]*m[10];
+    inv[5]  =  m[0]*m[10]*m[15] - m[0]*m[11]*m[14] - m[8]*m[2]*m[15] + m[8]*m[3]*m[14] + m[12]*m[2]*m[11] - m[12]*m[3]*m[10];
+    inv[9]  = -m[0]*m[9]*m[15]  + m[0]*m[11]*m[13] + m[8]*m[1]*m[15] - m[8]*m[3]*m[13] - m[12]*m[1]*m[11] + m[12]*m[3]*m[9];
+    inv[13] =  m[0]*m[9]*m[14]  - m[0]*m[10]*m[13] - m[8]*m[1]*m[14] + m[8]*m[2]*m[13] + m[12]*m[1]*m[10] - m[12]*m[2]*m[9];
+
+    inv[2]  =  m[1]*m[6]*m[15]  - m[1]*m[7]*m[14]  - m[5]*m[2]*m[15] + m[5]*m[3]*m[14] + m[13]*m[2]*m[7]  - m[13]*m[3]*m[6];
+    inv[6]  = -m[0]*m[6]*m[15]  + m[0]*m[7]*m[14]  + m[4]*m[2]*m[15] - m[4]*m[3]*m[14] - m[12]*m[2]*m[7]  + m[12]*m[3]*m[6];
+    inv[10] =  m[0]*m[5]*m[15]  - m[0]*m[7]*m[13]  - m[4]*m[1]*m[15] + m[4]*m[3]*m[13] + m[12]*m[1]*m[7]  - m[12]*m[3]*m[5];
+    inv[14] = -m[0]*m[5]*m[14]  + m[0]*m[6]*m[13]  + m[4]*m[1]*m[14] - m[4]*m[2]*m[13] - m[12]*m[1]*m[6]  + m[12]*m[2]*m[5];
+
+    inv[3]  = -m[1]*m[6]*m[11]  + m[1]*m[7]*m[10]  + m[5]*m[2]*m[11] - m[5]*m[3]*m[10] - m[9]*m[2]*m[7]   + m[9]*m[3]*m[6];
+    inv[7]  =  m[0]*m[6]*m[11]  - m[0]*m[7]*m[10]  - m[4]*m[2]*m[11] + m[4]*m[3]*m[10] + m[8]*m[2]*m[7]   - m[8]*m[3]*m[6];
+    inv[11] = -m[0]*m[5]*m[11]  + m[0]*m[7]*m[9]   + m[4]*m[1]*m[11] - m[4]*m[3]*m[9]  - m[8]*m[1]*m[7]   + m[8]*m[3]*m[5];
+    inv[15] =  m[0]*m[5]*m[10]  - m[0]*m[6]*m[9]   - m[4]*m[1]*m[10] + m[4]*m[2]*m[9]  + m[8]*m[1]*m[6]   - m[8]*m[2]*m[5];
+
+    const float det = m[0]*inv[0] + m[1]*inv[4] + m[2]*inv[8] + m[3]*inv[12];
+    if (std::fabs(det) < 1e-12f) {
+        return false;
+    }
+    const float invDet = 1.0f / det;
+    for (int i = 0; i < 16; ++i) {
+        invOut.m[i] = inv[i] * invDet;
+    }
+    return true;
+}
+
+// Detect Gothic 2 teleport / dialog camera cut / loading screen to trigger DLSS temporal reset
+inline bool ShouldResetTemporalHistory(
+    const ipc::Float3& prevPos,
+    const ipc::Float3& curPos,
+    const ipc::Float3& prevFwd,
+    const ipc::Float3& curFwd) {
+    // ZenGin world units are centimeters (100 units = 1 meter).
+    // Jump > 15 meters (1500 cm) in a single frame or > 75 deg camera snap indicates a cut/teleport.
+    const float dx = curPos.x - prevPos.x;
+    const float dy = curPos.y - prevPos.y;
+    const float dz = curPos.z - prevPos.z;
+    const float distSq = dx * dx + dy * dy + dz * dz;
+    if (distSq > 1500.0f * 1500.0f) {
+        return true;
+    }
+    const float dotFwd = prevFwd.x * curFwd.x + prevFwd.y * curFwd.y + prevFwd.z * curFwd.z;
+    if (dotFwd < 0.25f) {
+        return true;
+    }
+    return false;
+}
+
+// Fallback render-resolution scaling ratios matching NVIDIA DLSS specification
+inline void ComputeDefaultDlssRenderSize(
+    ipc::DlssMode mode,
+    uint32_t outputW,
+    uint32_t outputH,
+    uint32_t& outRenderW,
+    uint32_t& outRenderH) {
+    float scale = 1.0f;
+    switch (mode) {
+        case ipc::DlssMode::Off:              scale = 1.0f;         break;
+        case ipc::DlssMode::DLAA:             scale = 1.0f;         break;
+        case ipc::DlssMode::Quality:          scale = 1.0f / 1.5f;  break; // 66.7%
+        case ipc::DlssMode::Balanced:         scale = 1.0f / 1.72f; break; // 58.0%
+        case ipc::DlssMode::Performance:      scale = 0.5f;         break; // 50.0%
+        case ipc::DlssMode::UltraPerformance: scale = 1.0f / 3.0f;  break; // 33.3%
+        default:                              scale = 1.0f;         break;
+    }
+    // Round to even pixel dimensions
+    outRenderW = std::max(64u, (static_cast<uint32_t>(std::round(outputW * scale)) + 1u) & ~1u);
+    outRenderH = std::max(64u, (static_cast<uint32_t>(std::round(outputH * scale)) + 1u) & ~1u);
+}
+
+} // namespace g2dlss::math
