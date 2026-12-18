@@ -67,6 +67,8 @@ private:
     uint32_t outputHeight_ = 0;
     uint32_t renderWidth_ = 0;
     uint32_t renderHeight_ = 0;
+    uint32_t desiredRenderWidth_ = 0;
+    uint32_t desiredRenderHeight_ = 0;
     uint32_t ringIndex_ = 0;
     uint32_t configRevision_ = 1;
 

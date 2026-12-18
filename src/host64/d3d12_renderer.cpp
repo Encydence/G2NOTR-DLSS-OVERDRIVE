@@ -225,7 +225,8 @@ bool D3D12Renderer::CreateOrUpdatePresentWindow(HWND gameHwnd) {
             return false;
         }
     }
-    SyncPresentWindowToGame(gameHwnd_, true);
+    // Keep presentHwnd_ hidden until the first real frame is rendered so we never
+    // cover Gothic 2 with a blank black window before SubmitFrame runs.
     return true;
 }
 
@@ -234,7 +235,7 @@ void D3D12Renderer::SyncPresentWindowToGame(HWND gameHwnd, bool gameFocused) {
         return;
     }
 
-    if (IsIconic(gameHwnd) || !IsWindowVisible(gameHwnd)) {
+    if (!hasPresentedFrame_ || IsIconic(gameHwnd) || !IsWindowVisible(gameHwnd)) {
         if (IsWindowVisible(presentHwnd_)) {
             ShowWindow(presentHwnd_, SW_HIDE);
         }
@@ -767,6 +768,8 @@ bool D3D12Renderer::RenderAndPresent(
     streamline_.MarkRenderSubmitEnd();
 
     // 6. Present (Streamline intercepts Present and injects DLSS Frame Generation / MFG frames!)
+    hasPresentedFrame_ = true;
+    SyncPresentWindowToGame(gameHwnd_, gameFocused);
     streamline_.MarkPresentStart();
     const UINT syncInterval = settings.vsyncEnabled ? 1u : 0u;
     const UINT presentFlags = (!settings.vsyncEnabled && settings.allowTearing && tearingSupported_)

@@ -60,6 +60,10 @@ private:
 
     Microsoft::WRL::ComPtr<ID3D11ComputeShader> computeShader_;
     Microsoft::WRL::ComPtr<ID3D11Buffer> constantBuffer_;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> stagingColorTex_;
+    uint32_t stagingW_ = 0;
+    uint32_t stagingH_ = 0;
+    DXGI_FORMAT stagingFmt_ = DXGI_FORMAT_UNKNOWN;
     bool initialized_ = false;
 };
 

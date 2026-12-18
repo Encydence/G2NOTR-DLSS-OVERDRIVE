@@ -184,7 +184,7 @@ def patch_graphics_engine(gd3d11_root: Path) -> list[str]:
 
     text = ensure_include(text, '#include <type_traits>')
     text = ensure_include(text, '#include <cmath>')
-    text = ensure_include(text, '#include "G2DLSSIntegration.h"')
+    text = ensure_include(text, '#include "G2DLSSIntegration.h"\nstatic bool g2OverdriveWorldRenderedThisFrame = false;')
 
     # Hook 2: D3D11GraphicsEngine::OnResize -> OnInitialize / OnResize
     resize_span = extract_function_span(text, r"D3D11GraphicsEngine::OnResize\s*\([^)]*\)")
@@ -214,40 +214,44 @@ def patch_graphics_engine(gd3d11_root: Path) -> list[str]:
     else:
         print("  [Hook 2/4] Note: D3D11GraphicsEngine::OnResize not found; lazy init in Present() will handle initialization.")
 
-    # Hook 3: D3D11GraphicsEngine::OnStartWorldRendering -> OnBeginFrame (Reflex Sleep + Halton Jitter)
+    # Hook 3: D3D11GraphicsEngine::OnStartWorldRendering -> OnBeginFrame + mark 3D world active
     start_span = extract_function_span(text, r"D3D11GraphicsEngine::OnStartWorldRendering\s*\([^)]*\)")
     if start_span:
         open_b, _ = start_span
-        inject = "\n    G2DLSSIntegration::Instance().OnBeginFrame();\n"
+        inject = (
+            "\n    g2OverdriveWorldRenderedThisFrame = true;\n"
+            "    G2DLSSIntegration::Instance().OnBeginFrame();\n"
+        )
         text = text[: open_b + 1] + inject + text[open_b + 1 :]
         print("  [Hook 3/4] Patched D3D11GraphicsEngine::OnStartWorldRendering -> OnBeginFrame()")
     else:
         errors.append("Anchor not found: D3D11GraphicsEngine::OnStartWorldRendering")
 
-    # Hook 4: D3D11GraphicsEngine::Present -> Capture linear FP16 HDRBackBuffer + Depth + Camera
+    # Hook 4: D3D11GraphicsEngine::Present -> Top-level hook right BEFORE SwapChain->Present!
     present_span = extract_function_span(text, r"D3D11GraphicsEngine::Present\s*\([^)]*\)")
     if present_span:
         open_b, close_b = present_span
         body = text[open_b + 1 : close_b]
 
-        # Print Present() body lines for diagnostics
-        print("  [Diagnostics] D3D11GraphicsEngine::Present() body preview:")
-        for idx, ln in enumerate(body.splitlines()[:60], start=1):
-            print(f"    P{idx}: {ln[:120]}")
+        # Locate the top-level statement wrapping `SwapChain->Present(...)` (never inside an inner if/else!)
+        # In SaiyansKing/GD3D11:
+        #   if ( ... )
+        #       hr = SwapChain->Present( vsync ? 1 : 0, vsync ? 0 : DXGI_PRESENT_ALLOW_TEARING );
+        #   else
+        #       hr = SwapChain->Present( vsync ? 1 : 0, 0 );
+        sc_match = re.search(
+            r"([ \t]*if\s*\([^\n]*\)\s*\{?\s*\r?\n[ \t]*hr\s*=\s*SwapChain->Present\s*\()",
+            body,
+        )
+        if not sc_match:
+            sc_match = re.search(r"([ \t]*(?:hr\s*=\s*)?SwapChain->Present\s*\()", body)
 
-        # Insert right BEFORE PfxRenderer->CopyTextureToRTV( HDRBackBuffer->GetShaderResView(), ... )
-        # so we capture pre-tonemap linear FP16 HDRBackBuffer at top-level scope inside Present()!
-        anchor_match = re.search(r"([ \t]*PfxRenderer->CopyTextureToRTV\s*\(\s*HDRBackBuffer->)", body)
-        if not anchor_match:
-            # Fallback: right before first if/statement containing SwapChain->Present
-            anchor_match = re.search(r"([ \t]*if\s*\([^\n]*\)\s*\{?\s*\r?\n[ \t]*hr\s*=\s*SwapChain->Present)", body)
-        if not anchor_match:
-            anchor_match = re.search(r"([ \t]*(?:hr\s*=\s*)?SwapChain->Present\s*\()", body)
-
-        if anchor_match:
+        if sc_match:
             submit_snippet = (
-                "\n    // --- G2NOTR-DLSS-OVERDRIVE: Submit Pre-Tonemap FP16 HDR + Depth + Camera to 64-bit Streamline Host ---\n"
+                "\n    // --- G2NOTR-DLSS-OVERDRIVE: Submit Frame to 64-bit Streamline & Native HDR Host ---\n"
                 "    {\n"
+                "        const bool worldRendered = g2OverdriveWorldRenderedThisFrame;\n"
+                "        g2OverdriveWorldRenderedThisFrame = false;\n"
                 "        auto g2ExtractTex2D = []( ID3D11View* view ) -> Microsoft::WRL::ComPtr<ID3D11Texture2D> {\n"
                 "            Microsoft::WRL::ComPtr<ID3D11Texture2D> tex;\n"
                 "            if ( view ) {\n"
@@ -267,10 +271,23 @@ def patch_graphics_engine(gd3d11_root: Path) -> list[str]:
                 "                g2dlss.OnResize( curW, curH );\n"
                 "            }\n"
                 "        }\n"
-                "        if ( g2dlss.IsActive() && HDRBackBuffer && DepthStencilBuffer && Engine::GAPI ) {\n"
-                "            auto hdrTex   = g2ExtractTex2D( HDRBackBuffer->GetRenderTargetView().Get() );\n"
+                "        if ( g2dlss.IsActive() && SwapChain && DepthStencilBuffer && Engine::GAPI ) {\n"
+                "            Microsoft::WRL::ComPtr<ID3D11Texture2D> colorTex;\n"
+                "            bool isLinearHdr = false;\n"
+                "            if ( worldRendered && HDRBackBuffer ) {\n"
+                "                colorTex = g2ExtractTex2D( HDRBackBuffer->GetRenderTargetView().Get() );\n"
+                "                isLinearHdr = (colorTex != nullptr);\n"
+                "            }\n"
+                "            if ( !colorTex ) {\n"
+                "                // Main Menu / Intro / Loading Screen: capture SwapChain backbuffer (sRGB)\n"
+                "                SwapChain->GetBuffer( 0, IID_PPV_ARGS( &colorTex ) );\n"
+                "                isLinearHdr = false;\n"
+                "            }\n"
                 "            auto depthTex = g2ExtractTex2D( DepthStencilBuffer->GetDepthStencilView().Get() );\n"
-                "            if ( hdrTex && depthTex ) {\n"
+                "            if ( colorTex && depthTex ) {\n"
+                "                if ( !worldRendered ) {\n"
+                "                    g2dlss.OnBeginFrame();\n"
+                "                }\n"
                 "                DirectX::XMFLOAT4X4 viewMat{};\n"
                 "                DirectX::XMStoreFloat4x4( &viewMat, Engine::GAPI->GetViewMatrixXM() );\n"
                 "                const DirectX::XMFLOAT4X4 projMat = Engine::GAPI->GetProjectionMatrix();\n"
@@ -292,7 +309,7 @@ def patch_graphics_engine(gd3d11_root: Path) -> list[str]:
                 "                    }\n"
                 "                }\n"
                 "                const bool presentedByHost = g2dlss.SubmitAndPresent(\n"
-                "                    hdrTex.Get(),\n"
+                "                    colorTex.Get(),\n"
                 "                    depthTex.Get(),\n"
                 "                    nullptr,\n"
                 "                    viewMat,\n"
@@ -305,8 +322,8 @@ def patch_graphics_engine(gd3d11_root: Path) -> list[str]:
                 "                    farP,\n"
                 "                    vfov,\n"
                 "                    false,\n"
-                "                    true,\n"
-                "                    false );\n"
+                "                    isLinearHdr,\n"
+                "                    !worldRendered );\n"
                 "                if ( presentedByHost ) {\n"
                 "                    return XR_SUCCESS;\n"
                 "                }\n"
@@ -314,9 +331,9 @@ def patch_graphics_engine(gd3d11_root: Path) -> list[str]:
                 "        }\n"
                 "    }\n"
             )
-            insert_pos = open_b + 1 + anchor_match.start()
+            insert_pos = open_b + 1 + sc_match.start()
             text = text[:insert_pos] + submit_snippet + text[insert_pos:]
-            print("  [Hook 4/4] Patched D3D11GraphicsEngine::Present() -> G2DLSSIntegration::SubmitAndPresent()")
+            print("  [Hook 4/4] Patched D3D11GraphicsEngine::Present() right before SwapChain->Present")
         else:
             errors.append("Anchor not found inside D3D11GraphicsEngine::Present()")
     else:

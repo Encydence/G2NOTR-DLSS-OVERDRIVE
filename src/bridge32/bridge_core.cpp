@@ -107,11 +107,14 @@ bool BridgeCore::Initialize(
         return false;
     }
 
-    // Compute initial internal render dimensions
+    // Initialize shared ring at full output size initially (matches GD3D11 default buffer size;
+    // SubmitFrame dynamically adapts if GD3D11 scales its 3D viewport down for DLSS SR).
+    renderWidth_ = outputWidth_;
+    renderHeight_ = outputHeight_;
     math::ComputeDefaultDlssRenderSize(
         static_cast<ipc::DlssMode>(cfg.settings.dlssMode),
         outputWidth_, outputHeight_,
-        renderWidth_, renderHeight_);
+        desiredRenderWidth_, desiredRenderHeight_);
 
     if (!ConfigureHostSurfaces(renderWidth_, renderHeight_, outputWidth_, outputHeight_)) {
         G2_LOG_ERROR("Initial ConfigureHostSurfaces failed");
@@ -120,13 +123,10 @@ bool BridgeCore::Initialize(
         return false;
     }
 
-    // If Streamline returned an exact optimal render resolution, adopt it immediately
     if (auto* shm = host_.SharedMem()) {
-        if (shm->telemetry.optimalRenderWidth >= 64 && shm->telemetry.optimalRenderHeight >= 64 &&
-            (shm->telemetry.optimalRenderWidth != renderWidth_ || shm->telemetry.optimalRenderHeight != renderHeight_)) {
-            renderWidth_ = shm->telemetry.optimalRenderWidth;
-            renderHeight_ = shm->telemetry.optimalRenderHeight;
-            ConfigureHostSurfaces(renderWidth_, renderHeight_, outputWidth_, outputHeight_);
+        if (shm->telemetry.optimalRenderWidth >= 64 && shm->telemetry.optimalRenderHeight >= 64) {
+            desiredRenderWidth_ = shm->telemetry.optimalRenderWidth;
+            desiredRenderHeight_ = shm->telemetry.optimalRenderHeight;
         }
     }
 
@@ -233,30 +233,18 @@ bool BridgeCore::BeginFrame(
         shm->settings = ConfigManager::Instance().Get().settings;
         shm->configRevision = configRevision_;
 
-        // Recompute internal render dimensions if DLSS mode changed
-        uint32_t desiredRenderW = outputWidth_;
-        uint32_t desiredRenderH = outputHeight_;
         math::ComputeDefaultDlssRenderSize(
             static_cast<ipc::DlssMode>(shm->settings.dlssMode),
             outputWidth_, outputHeight_,
-            desiredRenderW, desiredRenderH);
-
-        if (desiredRenderW != renderWidth_ || desiredRenderH != renderHeight_) {
-            renderWidth_ = desiredRenderW;
-            renderHeight_ = desiredRenderH;
-            hasPrevCamera_ = false;
-            ConfigureHostSurfaces(renderWidth_, renderHeight_, outputWidth_, outputHeight_);
-        }
+            desiredRenderWidth_, desiredRenderHeight_);
     }
 
-    // Sync optimal render resolution queried by Streamline DLSS
+    // Track Streamline's optimal render resolution without recreating sharedRing_ prematurely
+    // (SubmitFrame matches sharedRing_ to the actual incoming GD3D11 texture dimensions).
     if (shm->telemetry.optimalRenderWidth >= 64 && shm->telemetry.optimalRenderHeight >= 64 &&
-        shm->telemetry.optimalRenderWidth <= outputWidth_ && shm->telemetry.optimalRenderHeight <= outputHeight_ &&
-        (shm->telemetry.optimalRenderWidth != renderWidth_ || shm->telemetry.optimalRenderHeight != renderHeight_)) {
-        renderWidth_ = shm->telemetry.optimalRenderWidth;
-        renderHeight_ = shm->telemetry.optimalRenderHeight;
-        hasPrevCamera_ = false;
-        ConfigureHostSurfaces(renderWidth_, renderHeight_, outputWidth_, outputHeight_);
+        shm->telemetry.optimalRenderWidth <= outputWidth_ && shm->telemetry.optimalRenderHeight <= outputHeight_) {
+        desiredRenderWidth_ = shm->telemetry.optimalRenderWidth;
+        desiredRenderHeight_ = shm->telemetry.optimalRenderHeight;
     }
 
     shm->frameIndex = frameIndex;
@@ -274,8 +262,8 @@ bool BridgeCore::BeginFrame(
         curJitterY_ = 0.0f;
     }
 
-    if (outRenderWidth) *outRenderWidth = renderWidth_;
-    if (outRenderHeight) *outRenderHeight = renderHeight_;
+    if (outRenderWidth) *outRenderWidth = desiredRenderWidth_;
+    if (outRenderHeight) *outRenderHeight = desiredRenderHeight_;
     if (outJitterX) *outJitterX = curJitterX_;
     if (outJitterY) *outJitterY = curJitterY_;
     return true;
@@ -405,7 +393,14 @@ bool BridgeCore::SubmitFrame(const G2DLSS_FrameSubmitInfo* info) {
     prevCameraFwd_ = cam.cameraForward;
     hasPrevCamera_ = true;
 
-    return host_.SendCommandAndWait(ipc::HostCommand::SubmitFrame, 2000);
+    const bool ok = host_.SendCommandAndWait(ipc::HostCommand::SubmitFrame, 2000);
+    static bool s_loggedFirstSubmit = false;
+    if (!s_loggedFirstSubmit) {
+        s_loggedFirstSubmit = true;
+        G2_LOG_INFO("First SubmitFrame completed: ok=%d (scene=%ux%u, linearHdr=%u, reset=%u)",
+            ok ? 1 : 0, renderWidth_, renderHeight_, info->inputIsLinearHdr, cam.resetHistory);
+    }
+    return ok;
 }
 
 bool BridgeCore::GetTelemetry(G2DLSS_Telemetry* outTelemetry) const {

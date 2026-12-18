@@ -192,6 +192,10 @@ bool D3D11MotionVectorPass::Initialize(ID3D11Device* device) {
 }
 
 void D3D11MotionVectorPass::Shutdown() {
+    stagingColorTex_.Reset();
+    stagingW_ = 0;
+    stagingH_ = 0;
+    stagingFmt_ = DXGI_FORMAT_UNKNOWN;
     constantBuffer_.Reset();
     computeShader_.Reset();
     initialized_ = false;
@@ -299,6 +303,32 @@ bool D3D11MotionVectorPass::Execute(
         context->CopyResource(dstSharedColor, srcColor);
     }
 
+    // If srcColor cannot be bound as SRV (e.g. DXGI SwapChain backbuffer), copy into a GPU SRV staging texture
+    ID3D11Texture2D* colorForSrv = srcColor;
+    if (!fastColorCopy && !(srcColDesc.BindFlags & D3D11_BIND_SHADER_RESOURCE)) {
+        if (!stagingColorTex_ || stagingW_ != srcColDesc.Width || stagingH_ != srcColDesc.Height || stagingFmt_ != srcColDesc.Format) {
+            stagingColorTex_.Reset();
+            D3D11_TEXTURE2D_DESC stDesc{};
+            stDesc.Width = srcColDesc.Width;
+            stDesc.Height = srcColDesc.Height;
+            stDesc.MipLevels = 1;
+            stDesc.ArraySize = 1;
+            stDesc.Format = srcColDesc.Format;
+            stDesc.SampleDesc.Count = 1;
+            stDesc.Usage = D3D11_USAGE_DEFAULT;
+            stDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            if (SUCCEEDED(device->CreateTexture2D(&stDesc, nullptr, &stagingColorTex_))) {
+                stagingW_ = stDesc.Width;
+                stagingH_ = stDesc.Height;
+                stagingFmt_ = stDesc.Format;
+            }
+        }
+        if (stagingColorTex_) {
+            context->CopyResource(stagingColorTex_.Get(), srcColor);
+            colorForSrv = stagingColorTex_.Get();
+        }
+    }
+
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> depthSrv;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> colorSrv;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> objVelSrv;
@@ -307,7 +337,7 @@ bool D3D11MotionVectorPass::Execute(
     Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> mvecUav;
 
     if (!CreateOrUpdateViews(
-            device, srcDepth, srcColor, srcOptionalObjVelocity,
+            device, srcDepth, colorForSrv, srcOptionalObjVelocity,
             dstSharedColor, dstSharedDepth, dstSharedMVec,
             depthSrv, colorSrv, objVelSrv, colorUav, depthUav, mvecUav)) {
         return false;
