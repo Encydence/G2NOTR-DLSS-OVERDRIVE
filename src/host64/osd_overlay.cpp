@@ -1,10 +1,16 @@
 #include "host64/osd_overlay.h"
 #include "shared/config.h"
 
-#include <gdiplus.h>
 #include <algorithm>
 #include <cstdio>
 #include <string>
+
+// GDI+ headers on Windows SDK require objidl.h (under WIN32_LEAN_AND_MEAN)
+// and min/max in scope (under NOMINMAX).
+using std::min;
+using std::max;
+#include <objidl.h>
+#include <gdiplus.h>
 
 namespace g2dlss::host64 {
 
