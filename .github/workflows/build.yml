@@ -75,6 +75,14 @@ jobs:
         run: |
           python scripts/patch_gd3d11_source.py --gd3d11-dir external/GD3D11 --overdrive-dir .
 
+      - name: Setup NuGet
+        uses: nuget/setup-nuget@v2
+
+      - name: Restore GD3D11 NuGet Packages (Effects11 / DirectXTK)
+        shell: pwsh
+        run: |
+          nuget restore external/GD3D11/Direct3D7Wrapper.sln
+
       - name: Build Patched GD3D11 (Win32 Gothic 2 NotR)
         shell: pwsh
         run: |
