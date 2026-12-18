@@ -1,0 +1,51 @@
+name: Build G2NOTR-DLSS-OVERDRIVE
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Fetch official NVIDIA Streamline SDK headers
+        shell: pwsh
+        run: |
+          git clone --depth 1 https://github.com/NVIDIA-RTX/Streamline.git external/Streamline
+
+      - name: Configure & Build 32-bit Bridge (Win32)
+        shell: pwsh
+        run: |
+          cmake -S . -B build/win32 -A Win32
+          cmake --build build/win32 --config Release --parallel
+
+      - name: Configure & Build 64-bit Streamline & HDR Host (x64)
+        shell: pwsh
+        run: |
+          cmake -S . -B build/x64 -A x64 -DUSE_OFFICIAL_STREAMLINE_SDK=ON
+          cmake --build build/x64 --config Release --parallel
+
+      - name: Package Release Artifacts
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/streamline | Out-Null
+          New-Item -ItemType Directory -Force -Path dist/gd3d11_integration | Out-Null
+          Copy-Item build/win32/Release/G2_DLSS_Bridge32.dll dist/
+          Copy-Item build/win32/Release/G2_DLSS_Bridge32.lib dist/
+          Copy-Item build/x64/Release/G2_DLSS_Host64.exe dist/
+          Copy-Item config/G2NOTR_DLSS_OVERDRIVE.ini dist/
+          Copy-Item include/g2_dlss_api.h dist/gd3d11_integration/
+          Copy-Item -Recurse gd3d11_integration/* dist/gd3d11_integration/
+          Compress-Archive -Path dist/* -DestinationPath G2NOTR-DLSS-OVERDRIVE-release.zip -Force
+
+      - name: Upload Build Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: G2NOTR-DLSS-OVERDRIVE-release
+          path: G2NOTR-DLSS-OVERDRIVE-release.zip
