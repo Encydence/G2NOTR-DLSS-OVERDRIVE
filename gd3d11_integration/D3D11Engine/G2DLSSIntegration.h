@@ -116,6 +116,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D11DepthStencilView> savedDsv_;
     bool uiPassActive_ = false;
     bool uiOverlayWrittenThisFrame_ = false;
+    bool initAttempted_ = false;
 
     uint64_t frameIndex_ = 0;
     uint32_t outputWidth_ = 0;

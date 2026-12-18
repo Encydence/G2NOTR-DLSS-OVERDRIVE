@@ -146,6 +146,11 @@ bool G2DLSSIntegration::OnInitialize(
     HWND gameHwnd,
     uint32_t outputWidth,
     uint32_t outputHeight) {
+    if (initAttempted_) {
+        return IsActive();
+    }
+    initAttempted_ = true;
+
     device_ = device;
     outputWidth_ = outputWidth;
     outputHeight_ = outputHeight;
@@ -165,6 +170,7 @@ bool G2DLSSIntegration::OnInitialize(
 }
 
 void G2DLSSIntegration::OnShutdown() {
+    initAttempted_ = false;
     if (fnShut_) {
         fnShut_();
     }
