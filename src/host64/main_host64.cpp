@@ -126,6 +126,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         switch (cmd) {
             case g2dlss::ipc::HostCommand::Configure:
                 renderer.Configure(sessionPrefix, shm->surface, shm->settings, shm->telemetry);
+                osd.AttachOwner(renderer.GetPresentHwnd());
                 osd.NotifySettingsChanged();
                 break;
 

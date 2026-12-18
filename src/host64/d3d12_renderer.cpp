@@ -236,8 +236,9 @@ void D3D12Renderer::SyncPresentWindowToGame(HWND gameHwnd, bool gameFocused) {
     }
 
     if (!hasPresentedFrame_ || IsIconic(gameHwnd) || !IsWindowVisible(gameHwnd)) {
-        if (IsWindowVisible(presentHwnd_)) {
+        if (presentVisible_) {
             ShowWindow(presentHwnd_, SW_HIDE);
+            presentVisible_ = false;
         }
         return;
     }
@@ -253,10 +254,27 @@ void D3D12Renderer::SyncPresentWindowToGame(HWND gameHwnd, bool gameFocused) {
 
     const int w = std::max(1, static_cast<int>(br.x - tl.x));
     const int h = std::max(1, static_cast<int>(br.y - tl.y));
+    RECT targetRect{ tl.x, tl.y, tl.x + w, tl.y + h };
 
-    UINT flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
-    HWND insertAfter = gameFocused ? HWND_TOPMOST : HWND_NOTOPMOST;
-    SetWindowPos(presentHwnd_, insertAfter, tl.x, tl.y, w, h, flags);
+    const bool rectChanged = (targetRect.left != lastSyncedRect_.left ||
+                              targetRect.top != lastSyncedRect_.top ||
+                              targetRect.right != lastSyncedRect_.right ||
+                              targetRect.bottom != lastSyncedRect_.bottom);
+    const bool focusChanged = (gameFocused != lastSyncedFocused_);
+
+    // Only touch Z-order or geometry when visibility, focus, or window rect actually changed!
+    // Prevents fighting with OsdOverlay Z-order (eliminates OSD flickering).
+    if (!presentVisible_ || rectChanged || focusChanged) {
+        UINT flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
+        HWND insertAfter = gameFocused ? HWND_TOPMOST : HWND_NOTOPMOST;
+        if (presentVisible_ && !focusChanged) {
+            flags |= SWP_NOZORDER;
+        }
+        SetWindowPos(presentHwnd_, insertAfter, tl.x, tl.y, w, h, flags);
+        lastSyncedRect_ = targetRect;
+        lastSyncedFocused_ = gameFocused;
+        presentVisible_ = true;
+    }
 }
 
 bool D3D12Renderer::CreateOrRecreateSwapChain(

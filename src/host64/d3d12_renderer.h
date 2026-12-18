@@ -99,6 +99,9 @@ private:
     HWND gameHwnd_ = nullptr;
     HWND presentHwnd_ = nullptr;
     bool hasPresentedFrame_ = false;
+    bool presentVisible_ = false;
+    bool lastSyncedFocused_ = false;
+    RECT lastSyncedRect_{};
     bool tearingSupported_ = false;
     bool monitorSupportsHdr_ = false;
     float displayMaxLuminanceNits_ = 1000.0f;

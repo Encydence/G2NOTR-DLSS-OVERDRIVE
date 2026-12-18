@@ -231,9 +231,9 @@ def patch_graphics_engine(gd3d11_root: Path) -> list[str]:
     else:
         errors.append("Anchor not found: D3D11GraphicsEngine::OnStartWorldRendering")
 
-    # Hook 4: D3D11GraphicsEngine::Present -> Top-level hook right BEFORE SwapChain->Present!
-    # First inject SEH-protected G2OverdriveSafeReadCamera helper immediately above Present()
-    # (where Engine.h and GothicAPI.h are guaranteed to be included).
+    // Hook 4: D3D11GraphicsEngine::Present -> Top-level hook right BEFORE SwapChain->Present!
+    # We replace SwapChain->Present(...) with (g2OverdrivePresented ? S_OK : SwapChain->Present(...))
+    # so ALL post-Present cleanup and HDRBackBuffer clearing inside GD3D11 still executes every frame!
     m_present_sig = re.search(r"XRESULT\s+D3D11GraphicsEngine::Present\s*\([^)]*\)", text)
     if m_present_sig and "G2OverdriveSafeReadCamera" not in text:
         helper_fn = (
@@ -260,11 +260,6 @@ def patch_graphics_engine(gd3d11_root: Path) -> list[str]:
         open_b, close_b = present_span
         body = text[open_b + 1 : close_b]
 
-        print("  [Diagnostics] D3D11GraphicsEngine::Present() body:")
-        for idx, ln in enumerate(body.splitlines()[:80], start=1):
-            print(f"    P{idx}: {ln[:120]}")
-
-        # Locate the top-level statement wrapping `SwapChain->Present(...)` (never inside an inner if/else!)
         sc_match = re.search(
             r"([ \t]*if\s*\([^\n]*\)\s*\{?\s*\r?\n[ \t]*hr\s*=\s*SwapChain->Present\s*\()",
             body,
@@ -275,6 +270,7 @@ def patch_graphics_engine(gd3d11_root: Path) -> list[str]:
         if sc_match:
             submit_snippet = (
                 "\n    // --- G2NOTR-DLSS-OVERDRIVE: Submit Frame to 64-bit Streamline & Native HDR Host ---\n"
+                "    bool g2OverdrivePresented = false;\n"
                 "    {\n"
                 "        const bool worldRendered = g2OverdriveWorldRenderedThisFrame;\n"
                 "        g2OverdriveWorldRenderedThisFrame = false;\n"
@@ -299,14 +295,14 @@ def patch_graphics_engine(gd3d11_root: Path) -> list[str]:
                 "        }\n"
                 "        if ( g2dlss.IsActive() && SwapChain && DepthStencilBuffer ) {\n"
                 "            Microsoft::WRL::ComPtr<ID3D11Texture2D> colorTex;\n"
-                "            bool isLinearHdr = false;\n"
+                "            // At SwapChain->Present time, GD3D11 has already applied PS_PFX_HDR/Tonemap\n"
+                "            // (sRGB gamma curve) to Backbuffer/HDRBackBuffer. Converting extended sRGB->Linear\n"
+                "            // in CS_MotionVectors preserves dark dungeon shadows AND >1.0 HDR highlights.\n"
                 "            if ( worldRendered && HDRBackBuffer ) {\n"
                 "                colorTex = g2ExtractTex2D( HDRBackBuffer->GetRenderTargetView().Get() );\n"
-                "                isLinearHdr = (colorTex != nullptr);\n"
                 "            }\n"
                 "            if ( !colorTex ) {\n"
                 "                SwapChain->GetBuffer( 0, IID_PPV_ARGS( &colorTex ) );\n"
-                "                isLinearHdr = false;\n"
                 "            }\n"
                 "            auto depthTex = g2ExtractTex2D( DepthStencilBuffer->GetDepthStencilView().Get() );\n"
                 "            if ( colorTex && depthTex ) {\n"
@@ -336,7 +332,7 @@ def patch_graphics_engine(gd3d11_root: Path) -> list[str]:
                 "                        farP  = estFar;\n"
                 "                    }\n"
                 "                }\n"
-                "                const bool presentedByHost = g2dlss.SubmitAndPresent(\n"
+                "                g2OverdrivePresented = g2dlss.SubmitAndPresent(\n"
                 "                    colorTex.Get(),\n"
                 "                    depthTex.Get(),\n"
                 "                    nullptr,\n"
@@ -350,18 +346,23 @@ def patch_graphics_engine(gd3d11_root: Path) -> list[str]:
                 "                    farP,\n"
                 "                    vfov,\n"
                 "                    false,\n"
-                "                    isLinearHdr,\n"
+                "                    false,\n"
                 "                    !hasCamera );\n"
-                "                if ( presentedByHost ) {\n"
-                "                    return XR_SUCCESS;\n"
-                "                }\n"
                 "            }\n"
                 "        }\n"
                 "    }\n"
             )
-            insert_pos = open_b + 1 + sc_match.start()
-            text = text[:insert_pos] + submit_snippet + text[insert_pos:]
-            print("  [Hook 4/4] Patched D3D11GraphicsEngine::Present() right before SwapChain->Present")
+            # Wrap SwapChain->Present(...) calls inside Present() so GD3D11 skips ONLY the
+            # legacy DXGI Present while still executing all post-Present buffer clears & cleanup!
+            body_before = body[: sc_match.start()]
+            body_after = re.sub(
+                r"(SwapChain->Present\s*\([^;]*?\))",
+                r"(g2OverdrivePresented ? S_OK : \1)",
+                body[sc_match.start() :],
+            )
+            new_body = body_before + submit_snippet + body_after
+            text = text[: open_b + 1] + new_body + text[close_b:]
+            print("  [Hook 4/4] Patched D3D11GraphicsEngine::Present() with non-returning SwapChain->Present bypass")
         else:
             errors.append("Anchor not found inside D3D11GraphicsEngine::Present()")
     else:

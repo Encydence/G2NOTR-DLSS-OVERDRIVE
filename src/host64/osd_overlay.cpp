@@ -76,6 +76,14 @@ bool OsdOverlay::Initialize() {
     return true;
 }
 
+void OsdOverlay::AttachOwner(HWND presentHwnd) {
+    if (osdHwnd_ && presentHwnd) {
+        // Both windows belong to G2_DLSS_Host64.exe (same thread), so owning osdHwnd_
+        // by presentHwnd guarantees Windows always keeps OSD strictly above presentHwnd_ with zero flicker.
+        SetWindowLongPtrW(osdHwnd_, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(presentHwnd));
+    }
+}
+
 void OsdOverlay::Shutdown() {
     if (osdHwnd_) {
         DestroyWindow(osdHwnd_);

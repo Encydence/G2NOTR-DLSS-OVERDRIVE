@@ -15,6 +15,7 @@ public:
     ~OsdOverlay();
 
     bool Initialize();
+    void AttachOwner(HWND presentHwnd);
     void Shutdown();
 
     void NotifySettingsChanged();

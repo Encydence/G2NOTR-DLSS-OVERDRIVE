@@ -302,6 +302,19 @@ bool BridgeCore::SubmitFrame(const G2DLSS_FrameSubmitInfo* info) {
 
     std::memcpy(cam.viewMatrix.m, info->viewMatrix, sizeof(cam.viewMatrix.m));
     std::memcpy(cam.projMatrixUnjittered.m, info->projMatrixUnjittered, sizeof(cam.projMatrixUnjittered.m));
+
+    // One-shot matrix layout diagnostic on first 3D frame (non-identity projection)
+    static bool s_loggedCameraMatrices = false;
+    if (!s_loggedCameraMatrices && info->resetHistory == 0) {
+        s_loggedCameraMatrices = true;
+        G2_LOG_INFO("First 3D Camera: pos=(%.1f,%.1f,%.1f) viewRow3=(%.1f,%.1f,%.1f,%.1f) proj=(%.3f,%.3f,%.4f,%.3f | %.3f,%.3f)",
+            info->cameraPos[0], info->cameraPos[1], info->cameraPos[2],
+            cam.viewMatrix.m[12], cam.viewMatrix.m[13], cam.viewMatrix.m[14], cam.viewMatrix.m[15],
+            cam.projMatrixUnjittered.m[0], cam.projMatrixUnjittered.m[5],
+            cam.projMatrixUnjittered.m[10], cam.projMatrixUnjittered.m[11],
+            cam.projMatrixUnjittered.m[14], cam.projMatrixUnjittered.m[15]);
+    }
+
     cam.viewProjUnjittered = math::MultiplyRowMajor(cam.viewMatrix, cam.projMatrixUnjittered);
 
     cam.cameraPos = { info->cameraPos[0], info->cameraPos[1], info->cameraPos[2], 0.0f };

@@ -15,8 +15,10 @@ void StreamlineLogCallback(sl::LogType type, const char* msg) {
     if (!msg) return;
     if (type == sl::LogType::eError) {
         G2_LOG_ERROR("[Streamline] %s", msg);
-    } else {
+    } else if (type == sl::LogType::eWarn) {
         G2_LOG_WARN("[Streamline] %s", msg);
+    } else {
+        G2_LOG_DEBUG("[Streamline] %s", msg);
     }
 }
 
