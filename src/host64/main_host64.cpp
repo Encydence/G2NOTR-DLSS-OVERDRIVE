@@ -119,7 +119,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
 
         if (shm->configRevision != lastConfigRev) {
             lastConfigRev = shm->configRevision;
-            osd.NotifySettingsChanged();
+            osd.NotifySettingsChanged(shm->toastMessage);
         }
 
         const auto cmd = static_cast<g2dlss::ipc::HostCommand>(shm->command);

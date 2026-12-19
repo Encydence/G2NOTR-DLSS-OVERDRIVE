@@ -61,6 +61,43 @@ inline ipc::Float4x4 ApplyProjectionJitterRowMajor(
     return out;
 }
 
+// Row-major 4x4 transpose
+inline ipc::Float4x4 TransposeMatrix4x4(const ipc::Float4x4& src) {
+    ipc::Float4x4 dst{};
+    for (int r = 0; r < 4; ++r) {
+        for (int c = 0; c < 4; ++c) {
+            dst.m[r * 4 + c] = src.m[c * 4 + r];
+        }
+    }
+    return dst;
+}
+
+// Auto-detects if a DirectX view matrix is column-major (translation in column 3)
+// and transposes it to standard row-major DirectXMath layout (translation in row 3).
+inline bool NormalizeViewToRowMajor(ipc::Float4x4& view) {
+    const float col3Mag = std::fabs(view.m[3]) + std::fabs(view.m[7]) + std::fabs(view.m[11]);
+    const float row3Mag = std::fabs(view.m[12]) + std::fabs(view.m[13]) + std::fabs(view.m[14]);
+    if (col3Mag > 1e-3f && row3Mag < 1e-4f) {
+        view = TransposeMatrix4x4(view);
+        return true;
+    }
+    return false;
+}
+
+// Auto-detects if a DirectX perspective projection matrix is column-major (transposed for HLSL)
+// and transposes it to standard row-major DirectXMath layout (_34 == +-1, _44 == 0).
+inline bool NormalizeProjToRowMajor(ipc::Float4x4& proj) {
+    const bool looksColumnMajor =
+        (std::fabs(proj.m[15]) < 1e-4f) &&
+        (std::fabs(std::fabs(proj.m[14]) - 1.0f) < 1e-3f) &&
+        (std::fabs(proj.m[11]) > 1e-4f);
+    if (looksColumnMajor) {
+        proj = TransposeMatrix4x4(proj);
+        return true;
+    }
+    return false;
+}
+
 // Row-major 4x4 matrix multiply: C = A * B
 inline ipc::Float4x4 MultiplyRowMajor(const ipc::Float4x4& a, const ipc::Float4x4& b) {
     ipc::Float4x4 c{};

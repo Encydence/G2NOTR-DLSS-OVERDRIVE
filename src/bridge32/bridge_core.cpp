@@ -180,6 +180,7 @@ void BridgeCore::Shutdown() {
         return;
     }
     G2_LOG_INFO("BridgeCore shutting down...");
+    ClipCursor(nullptr);
     active_ = false;
     host_.Stop();
     sharedRing_.Shutdown();
@@ -227,11 +228,16 @@ bool BridgeCore::BeginFrame(
 
     auto* shm = host_.SharedMem();
     const uint32_t maxFgMult = std::max(2u, shm->telemetry.dlssgMaxGeneratedFrames + 1u);
+    std::string toast;
 
-    if (hotkeys_.Poll(gameHwnd_, maxFgMult)) {
+    if (hotkeys_.Poll(gameHwnd_, maxFgMult, shm->telemetry.displayMaxLuminanceNits, toast)) {
         ++configRevision_;
         shm->settings = ConfigManager::Instance().Get().settings;
         shm->configRevision = configRevision_;
+        std::memset(shm->toastMessage, 0, sizeof(shm->toastMessage));
+        if (!toast.empty()) {
+            strncpy_s(shm->toastMessage, toast.c_str(), _TRUNCATE);
+        }
 
         math::ComputeDefaultDlssRenderSize(
             static_cast<ipc::DlssMode>(shm->settings.dlssMode),
@@ -247,8 +253,26 @@ bool BridgeCore::BeginFrame(
         desiredRenderHeight_ = shm->telemetry.optimalRenderHeight;
     }
 
+    const bool gameFocused = (GetForegroundWindow() == gameHwnd_) && !IsIconic(gameHwnd_);
+
+    // Confine mouse cursor inside Gothic 2 window while focused so it cannot leave the screen
+    // (and release immediately on Alt-Tab).
+    if (gameFocused && gameHwnd_) {
+        RECT cr{};
+        if (GetClientRect(gameHwnd_, &cr)) {
+            POINT tl{ cr.left, cr.top };
+            POINT br{ cr.right, cr.bottom };
+            ClientToScreen(gameHwnd_, &tl);
+            ClientToScreen(gameHwnd_, &br);
+            RECT clip{ tl.x, tl.y, br.x, br.y };
+            ClipCursor(&clip);
+        }
+    } else {
+        ClipCursor(nullptr);
+    }
+
     shm->frameIndex = frameIndex;
-    shm->gameFocused = (GetForegroundWindow() == gameHwnd_) ? 1u : 0u;
+    shm->gameFocused = gameFocused ? 1u : 0u;
 
     // Trigger NVIDIA Reflex Sleep + PCL SimulationStart in the 64-bit host BEFORE ZenGin sim
     host_.SendCommandAndWait(ipc::HostCommand::BeginFrame, 500);
@@ -303,11 +327,17 @@ bool BridgeCore::SubmitFrame(const G2DLSS_FrameSubmitInfo* info) {
     std::memcpy(cam.viewMatrix.m, info->viewMatrix, sizeof(cam.viewMatrix.m));
     std::memcpy(cam.projMatrixUnjittered.m, info->projMatrixUnjittered, sizeof(cam.projMatrixUnjittered.m));
 
-    // One-shot matrix layout diagnostic on first 3D frame (non-identity projection)
+    // Auto-normalize view and projection matrices to true row-major DirectXMath convention.
+    // SaiyansKing GD3D11 stores GetProjectionMatrix() transposed (column-major) for HLSL cbuffers!
+    // Fixing transpose mismatches makes ClipToPrevClip camera motion vectors pixel-exact for DLSS-FG.
+    const bool viewWasTransposed = math::NormalizeViewToRowMajor(cam.viewMatrix);
+    const bool projWasTransposed = math::NormalizeProjToRowMajor(cam.projMatrixUnjittered);
+
     static bool s_loggedCameraMatrices = false;
     if (!s_loggedCameraMatrices && info->resetHistory == 0) {
         s_loggedCameraMatrices = true;
-        G2_LOG_INFO("First 3D Camera: pos=(%.1f,%.1f,%.1f) viewRow3=(%.1f,%.1f,%.1f,%.1f) proj=(%.3f,%.3f,%.4f,%.3f | %.3f,%.3f)",
+        G2_LOG_INFO("First 3D Camera (viewT=%d, projT=%d): pos=(%.1f,%.1f,%.1f) viewRow3=(%.1f,%.1f,%.1f,%.1f) proj=(%.3f,%.3f,%.4f,%.3f | %.3f,%.3f)",
+            viewWasTransposed ? 1 : 0, projWasTransposed ? 1 : 0,
             info->cameraPos[0], info->cameraPos[1], info->cameraPos[2],
             cam.viewMatrix.m[12], cam.viewMatrix.m[13], cam.viewMatrix.m[14], cam.viewMatrix.m[15],
             cam.projMatrixUnjittered.m[0], cam.projMatrixUnjittered.m[5],
@@ -317,14 +347,31 @@ bool BridgeCore::SubmitFrame(const G2DLSS_FrameSubmitInfo* info) {
 
     cam.viewProjUnjittered = math::MultiplyRowMajor(cam.viewMatrix, cam.projMatrixUnjittered);
 
-    cam.cameraPos = { info->cameraPos[0], info->cameraPos[1], info->cameraPos[2], 0.0f };
-    cam.cameraUp = { info->cameraUp[0], info->cameraUp[1], info->cameraUp[2], 0.0f };
-    cam.cameraRight = { info->cameraRight[0], info->cameraRight[1], info->cameraRight[2], 0.0f };
-    cam.cameraForward = { info->cameraForward[0], info->cameraForward[1], info->cameraForward[2], 0.0f };
+    // Derive camera basis vectors & near/far/vfov from the normalized row-major matrices
+    cam.cameraPos     = { info->cameraPos[0], info->cameraPos[1], info->cameraPos[2], 0.0f };
+    cam.cameraRight   = { cam.viewMatrix.m[0], cam.viewMatrix.m[4], cam.viewMatrix.m[8],  0.0f };
+    cam.cameraUp      = { cam.viewMatrix.m[1], cam.viewMatrix.m[5], cam.viewMatrix.m[9],  0.0f };
+    cam.cameraForward = { cam.viewMatrix.m[2], cam.viewMatrix.m[6], cam.viewMatrix.m[10], 0.0f };
 
-    cam.nearPlane = info->nearPlane > 0.0f ? info->nearPlane : 25.0f;
-    cam.farPlane = info->farPlane > cam.nearPlane ? info->farPlane : 100000.0f;
-    cam.fovVerticalRad = info->fovVerticalRad > 0.05f ? info->fovVerticalRad : 1.134464f;
+    float normNear = info->nearPlane > 0.0f ? info->nearPlane : 25.0f;
+    float normFar  = info->farPlane > normNear ? info->farPlane : 100000.0f;
+    if (std::fabs(cam.projMatrixUnjittered.m[10]) > 1e-5f &&
+        std::fabs(cam.projMatrixUnjittered.m[10] - 1.0f) > 1e-6f) {
+        const float estNear = -cam.projMatrixUnjittered.m[14] / cam.projMatrixUnjittered.m[10];
+        const float estFar  = -cam.projMatrixUnjittered.m[14] / (cam.projMatrixUnjittered.m[10] - 1.0f);
+        if (estNear > 0.01f && estFar > estNear) {
+            normNear = estNear;
+            normFar  = estFar;
+        }
+    }
+    const float normVfov = (std::fabs(cam.projMatrixUnjittered.m[5]) > 1e-4f)
+        ? (2.0f * std::atan(1.0f / std::fabs(cam.projMatrixUnjittered.m[5])))
+        : (info->fovVerticalRad > 0.05f ? info->fovVerticalRad : 1.134464f);
+
+    cam.nearPlane = normNear;
+    cam.farPlane = normFar;
+    cam.fovVerticalRad = normVfov;
+    shm->worldActive = (info->resetHistory == 0) ? 1u : 0u;
     cam.aspectRatio = (outputHeight_ > 0) ? (static_cast<float>(outputWidth_) / static_cast<float>(outputHeight_)) : (16.0f / 9.0f);
     cam.jitterOffsetX = curJitterX_;
     cam.jitterOffsetY = curJitterY_;

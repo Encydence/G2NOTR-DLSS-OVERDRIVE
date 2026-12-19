@@ -1,6 +1,7 @@
 #include "shared/logger.h"
 
 #include <Windows.h>
+#include <share.h>
 #include <chrono>
 #include <ctime>
 
@@ -24,7 +25,7 @@ void Logger::Initialize(const std::wstring& logFilePath, const char* tag, LogLev
     tag_ = tag ? tag : "G2DLSS";
     minLevel_ = minLevel;
 
-    _wfopen_s(&file_, logFilePath.c_str(), L"w");
+    file_ = _wfsopen(logFilePath.c_str(), L"w", _SH_DENYNO);
     if (file_) {
         std::fprintf(file_, "============================================================\n");
         std::fprintf(file_, " G2NOTR-DLSS-OVERDRIVE [%s] Log Initialized\n", tag_.c_str());

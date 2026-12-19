@@ -99,14 +99,14 @@ struct alignas(8) Float3 {
 struct alignas(8) HdrConfigBlock {
     uint32_t outputMode         = static_cast<uint32_t>(HdrOutputMode::scRGB_FP16);
     uint32_t toneMapper         = static_cast<uint32_t>(HdrToneMapper::AcesFilmicHDR);
-    float    peakLuminanceNits  = 1000.0f; // Display peak brightness (nits)
+    float    peakLuminanceNits  = 0.0f;    // 0 = Auto-detect from monitor EDID MaxLuminance
     float    minLuminanceNits   = 0.001f;  // Display black floor (OLED ~0.0005, LCD ~0.05)
-    float    paperWhiteNits     = 203.0f;  // ITU-R BT.2408 reference SDR white in HDR
-    float    uiBrightnessNits   = 180.0f;  // Gothic 2 HUD/menus/dialog text brightness (nits)
+    float    paperWhiteNits     = 205.0f;  // Diffuse SDR white in HDR (nits)
+    float    uiBrightnessNits   = 205.0f;  // Gothic 2 HUD/menus/dialog text brightness (nits)
     float    exposureBiasEV     = 0.0f;    // Scene exposure trim in EV stops (-3..+3)
     float    saturation         = 1.05f;   // Subtle HDR gamut vibrancy
     float    contrast           = 1.0f;    // Midtone contrast
-    uint32_t inputIsLinearHDR   = 1;       // 1 = GD3D11 pre-tonemap FP16, 0 = inverse-tonemap SDR
+    uint32_t inputIsLinearHDR   = 1;       // 1 = GD3D11 pre-tonemap FP16, 0 = extended sRGB->Linear
     uint32_t enableAutoHdrExpand = 1;      // Smoothly expand bright highlights (>1.0) if SDR input
     uint32_t pad0               = 0;
 };
@@ -221,6 +221,11 @@ struct alignas(8) SharedMemoryBlock {
     uint64_t fenceValue               = 0;
     uint32_t gameFocused              = 1;
     uint32_t configRevision           = 1;
+    uint32_t worldActive              = 0; // 1 = 3D gameplay active (hide & confine cursor)
+    uint32_t padAlign0                = 0;
+
+    // Short UTF-8 toast message shown in the OSD header after hotkey presses
+    char     toastMessage[64]{};
 
     // Session prefix for named NT handles (e.g. "Local\\G2DLSS_12345")
     wchar_t  sessionPrefix[64]{};

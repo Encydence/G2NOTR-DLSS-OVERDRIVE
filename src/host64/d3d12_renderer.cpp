@@ -3,6 +3,7 @@
 #include "shared/logger.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <vector>
@@ -13,9 +14,65 @@ namespace {
 
 constexpr wchar_t kPresentWndClass[] = L"G2DLSSPresentWindowClass";
 
+std::atomic<HWND> g_targetGameHwnd{nullptr};
+std::atomic<bool> g_targetGameFocused{false};
+
 LRESULT CALLBACK PresentWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
-    if (msg == WM_NCHITTEST) {
-        return HTTRANSPARENT;
+    const HWND gameHwnd = g_targetGameHwnd.load(std::memory_order_relaxed);
+    const bool focused  = g_targetGameFocused.load(std::memory_order_relaxed);
+
+    switch (msg) {
+        case WM_NCHITTEST:
+            return HTCLIENT;
+
+        case WM_MOUSEACTIVATE:
+            if (gameHwnd && IsWindow(gameHwnd) && !focused) {
+                if (IsIconic(gameHwnd)) {
+                    ShowWindow(gameHwnd, SW_RESTORE);
+                }
+                SetForegroundWindow(gameHwnd);
+                return MA_NOACTIVATEANDEAT;
+            }
+            return MA_NOACTIVATE;
+
+        case WM_SETCURSOR:
+            if (LOWORD(lParam) == HTCLIENT && focused) {
+                // Hide default Windows arrow over the HDR presentation surface while Gothic 2 is focused
+                SetCursor(nullptr);
+                return TRUE;
+            }
+            break;
+
+        case WM_LBUTTONDOWN:
+        case WM_RBUTTONDOWN:
+        case WM_MBUTTONDOWN:
+            if (gameHwnd && IsWindow(gameHwnd)) {
+                if (!focused) {
+                    if (IsIconic(gameHwnd)) {
+                        ShowWindow(gameHwnd, SW_RESTORE);
+                    }
+                    SetForegroundWindow(gameHwnd);
+                    return 0;
+                }
+                // Asynchronously forward clicks so non-RawInput UI (e.g. GD3D11 Ctrl+F11 menu) remains clickable
+                PostMessageW(gameHwnd, msg, wParam, lParam);
+                return 0;
+            }
+            break;
+
+        case WM_LBUTTONUP:
+        case WM_RBUTTONUP:
+        case WM_MBUTTONUP:
+        case WM_MOUSEMOVE:
+        case WM_MOUSEWHEEL:
+            if (gameHwnd && IsWindow(gameHwnd) && focused) {
+                PostMessageW(gameHwnd, msg, wParam, lParam);
+                return 0;
+            }
+            break;
+
+        default:
+            break;
     }
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
@@ -205,13 +262,16 @@ bool D3D12Renderer::CreateDeviceForLuid(LUID targetLuid) {
 
 bool D3D12Renderer::CreateOrUpdatePresentWindow(HWND gameHwnd) {
     gameHwnd_ = gameHwnd;
+    g_targetGameHwnd.store(gameHwnd, std::memory_order_relaxed);
     if (!presentHwnd_) {
         // CRITICAL: Never pass another process's HWND (gameHwnd_) as hWndParent!
-        // Cross-process owner HWNDs attach input queues and synchronously SendMessage
-        // to Gothic2.exe's UI thread (which is waiting on Configure), causing a deadlock.
-        // Also do NOT set WS_EX_NOREDIRECTIONBITMAP with CreateSwapChainForHwnd.
+        // Cross-process owner HWNDs attach input queues and deadlock CreateWindowExW.
+        // Do NOT set WS_EX_NOREDIRECTIONBITMAP or WS_EX_TRANSPARENT:
+        //   - PresentWndProc handles WM_MOUSEACTIVATE (click-to-focus Gothic 2 after Alt-Tab),
+        //     WM_SETCURSOR (hides Windows arrow during gameplay), and async mouse forwarding
+        //   - Preserves Fullscreen Independent Flip (iFlip=1) + G-Sync + Native HDR!
         presentHwnd_ = CreateWindowExW(
-            WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW,
+            WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
             kPresentWndClass,
             L"G2NOTR_DLSS_OVERDRIVE_Present",
             WS_POPUP,
@@ -231,6 +291,7 @@ bool D3D12Renderer::CreateOrUpdatePresentWindow(HWND gameHwnd) {
 }
 
 void D3D12Renderer::SyncPresentWindowToGame(HWND gameHwnd, bool gameFocused) {
+    g_targetGameFocused.store(gameFocused, std::memory_order_relaxed);
     if (!presentHwnd_ || !gameHwnd || !IsWindow(gameHwnd)) {
         return;
     }
@@ -262,8 +323,6 @@ void D3D12Renderer::SyncPresentWindowToGame(HWND gameHwnd, bool gameFocused) {
                               targetRect.bottom != lastSyncedRect_.bottom);
     const bool focusChanged = (gameFocused != lastSyncedFocused_);
 
-    // Only touch Z-order or geometry when visibility, focus, or window rect actually changed!
-    // Prevents fighting with OsdOverlay Z-order (eliminates OSD flickering).
     if (!presentVisible_ || rectChanged || focusChanged) {
         UINT flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
         HWND insertAfter = gameFocused ? HWND_TOPMOST : HWND_NOTOPMOST;
@@ -397,10 +456,20 @@ bool D3D12Renderer::CreateOrRecreateSwapChain(
     return true;
 }
 
-void D3D12Renderer::ApplyHdrMetadata(const ipc::HdrConfigBlock& hdrCfg) {
+ipc::HdrConfigBlock D3D12Renderer::ResolveEffectiveHdrConfig(const ipc::HdrConfigBlock& cfg) const {
+    ipc::HdrConfigBlock eff = cfg;
+    if (eff.peakLuminanceNits <= 1.0f) {
+        eff.peakLuminanceNits = (displayMaxLuminanceNits_ > 100.0f) ? displayMaxLuminanceNits_ : 1000.0f;
+    }
+    return eff;
+}
+
+void D3D12Renderer::ApplyHdrMetadata(const ipc::HdrConfigBlock& rawCfg) {
     if (!swapChain_ || activeHdrMode_ != ipc::HdrOutputMode::HDR10_PQ) {
         return;
     }
+
+    const ipc::HdrConfigBlock hdrCfg = ResolveEffectiveHdrConfig(rawCfg);
 
     // SMPTE ST.2086 HDR10 metadata (Rec.2020 primaries + D65 white point)
     DXGI_HDR_METADATA_HDR10 meta{};
@@ -721,6 +790,8 @@ bool D3D12Renderer::RenderAndPresent(
     D3D12_GPU_DESCRIPTOR_HANDLE srvHandle = gpuBase;
     D3D12_GPU_DESCRIPTOR_HANDLE uavHandle{ gpuBase.ptr + 2ull * srvUavDescriptorSize_ };
 
+    const ipc::HdrConfigBlock effectiveHdr = ResolveEffectiveHdrConfig(settings.hdr);
+
     hdrPipeline_.Dispatch(
         cmdList_.Get(),
         srvUavHeap_.Get(),
@@ -728,7 +799,7 @@ bool D3D12Renderer::RenderAndPresent(
         uavHandle,
         outputWidth_,
         outputHeight_,
-        settings.hdr,
+        effectiveHdr,
         activeHdrMode_,
         camera.hasUiTexture != 0);
 

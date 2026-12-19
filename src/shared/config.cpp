@@ -83,10 +83,11 @@ bool ConfigManager::Load(const std::wstring& iniPath) {
 
     h.outputMode = static_cast<uint32_t>(std::clamp(ReadIniInt(iniPath_, L"HDR", L"OutputMode", 1), 0, 2));
     h.toneMapper = static_cast<uint32_t>(std::clamp(ReadIniInt(iniPath_, L"HDR", L"ToneMapper", 1), 0, 3));
-    h.peakLuminanceNits = std::clamp(ReadIniFloat(iniPath_, L"HDR", L"PeakLuminanceNits", 1000.0f), 200.0f, 10000.0f);
+    const float rawPeak = ReadIniFloat(iniPath_, L"HDR", L"PeakLuminanceNits", 0.0f);
+    h.peakLuminanceNits = (rawPeak <= 1.0f) ? 0.0f : std::clamp(rawPeak, 200.0f, 10000.0f);
     h.minLuminanceNits = std::clamp(ReadIniFloat(iniPath_, L"HDR", L"MinLuminanceNits", 0.001f), 0.0f, 1.0f);
-    h.paperWhiteNits = std::clamp(ReadIniFloat(iniPath_, L"HDR", L"PaperWhiteNits", 203.0f), 80.0f, 600.0f);
-    h.uiBrightnessNits = std::clamp(ReadIniFloat(iniPath_, L"HDR", L"UIBrightnessNits", 180.0f), 60.0f, 500.0f);
+    h.paperWhiteNits = std::clamp(ReadIniFloat(iniPath_, L"HDR", L"PaperWhiteNits", 205.0f), 80.0f, 600.0f);
+    h.uiBrightnessNits = std::clamp(ReadIniFloat(iniPath_, L"HDR", L"UIBrightnessNits", 205.0f), 60.0f, 500.0f);
     h.exposureBiasEV = std::clamp(ReadIniFloat(iniPath_, L"HDR", L"ExposureBiasEV", 0.0f), -3.0f, 3.0f);
     h.saturation = std::clamp(ReadIniFloat(iniPath_, L"HDR", L"Saturation", 1.05f), 0.5f, 1.5f);
     h.contrast = std::clamp(ReadIniFloat(iniPath_, L"HDR", L"Contrast", 1.0f), 0.5f, 1.5f);
