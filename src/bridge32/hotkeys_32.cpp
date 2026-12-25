@@ -87,8 +87,8 @@ bool HotkeyController::Poll(HWND gameHwnd, uint32_t maxFgMultiplier, float edidM
         changed = true;
     }
 
-    // F11: Cycle NVIDIA Reflex mode (consistent with RDR2-DLSS-FG; Ctrl+F11 preserved for GD3D11 menu)
-    if (!ctrlHeld && IsKeyPressedEdge(static_cast<int>(hk.cycleReflexMode), 6)) {
+    // Insert: Cycle NVIDIA Reflex mode (F11 is reserved by GD3D11's own AntTweakBar settings menu!)
+    if (IsKeyPressedEdge(static_cast<int>(hk.cycleReflexMode), 6)) {
         s.reflexMode = (s.reflexMode + 1u) % 3u;
         const char* name = ConfigManager::ReflexModeToString(static_cast<ipc::ReflexMode>(s.reflexMode));
         outToast = std::string("Reflex ") + name;

@@ -159,6 +159,15 @@ private:
 
     PFun_CreateDXGIFactory2 fnCreateDXGIFactory2_ = nullptr;
     PFun_D3D12CreateDevice  fnD3D12CreateDevice_  = nullptr;
+
+    // Cached DLSS options to avoid redundant per-frame slDLSSSetOptions overhead
+    bool     dlssOptionsValid_  = false;
+    uint32_t lastDlssMode_      = 0;
+    uint32_t lastDlssPreset_    = 0;
+    uint32_t lastDlssOutW_      = 0;
+    uint32_t lastDlssOutH_      = 0;
+    uint32_t lastDlssAutoExp_   = 0;
+    float    lastDlssSharpness_ = -1.0f;
 };
 
 } // namespace g2dlss::host64

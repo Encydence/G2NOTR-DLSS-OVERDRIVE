@@ -470,11 +470,11 @@ void OsdOverlay::RenderMonochromeCard(
             }
         }
 
-        // Clean compact 2-line footer (RDR2 keys on row 1, G2 Overdrive extensions on row 2)
+        // Clean compact 2-line footer (Ins for Reflex so GD3D11's F11 menu is never triggered!)
         Gdiplus::SolidBrush footBrush(Gdiplus::Color(125, 165, 165, 174));
         const wchar_t* foot1 = settings.osdPinned
-            ? L"F8 Hide  \u00B7  F9 FG  \u00B7  F10 2\u00D7\u20136\u00D7  \u00B7  F11 Reflex  \u00B7  F12 Reload"
-            : L"F8 Pin  \u00B7  F9 FG  \u00B7  F10 2\u00D7\u20136\u00D7  \u00B7  F11 Reflex  \u00B7  F12 Reload";
+            ? L"F8 Hide  \u00B7  F9 FG  \u00B7  F10 2\u00D7\u20136\u00D7  \u00B7  Ins Reflex  \u00B7  F12 Reload"
+            : L"F8 Pin  \u00B7  F9 FG  \u00B7  F10 2\u00D7\u20136\u00D7  \u00B7  Ins Reflex  \u00B7  F12 Reload";
         const wchar_t* foot2 = L"F5 DLSS  \u00B7  F6 HDR  \u00B7  F7 Tonemap  \u00B7  Ctrl/Alt+PgUp/Dn Nits";
 
         Gdiplus::RectF rcFoot1(leftX, cardY + ScaleF(154.0f, s), cardW - padX * 2.0f, ScaleF(15.0f, s));

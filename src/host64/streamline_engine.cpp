@@ -3,6 +3,7 @@
 #include "shared/logger.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <type_traits>
 #include <vector>
@@ -183,6 +184,7 @@ bool StreamlineEngine::LoadAndInit(const std::wstring& hostDir, const std::wstri
 }
 
 void StreamlineEngine::Shutdown() {
+    dlssOptionsValid_ = false;
     if (caps_.initialized && fnShutdown_) {
         fnShutdown_();
     }
@@ -446,35 +448,71 @@ bool StreamlineEngine::EvaluateDlssSuperResolution(
 
     const sl::DLSSPreset preset = ToSlDlssPreset(static_cast<ipc::DlssPreset>(settings.dlssPreset));
 
-    // If the game rendered at full native output resolution (1:1), use DLAA so
-    // Streamline DLSS accepts the input dimensions without eErrorInvalidParameter.
-    const bool isNativeInput = (renderWidth == outputWidth && renderHeight == outputHeight);
-    const sl::DLSSMode effectiveSlMode = isNativeInput ? sl::DLSSMode::eDLAA : ToSlDlssMode(mode);
-
-    sl::DLSSOptions opt{};
-    opt.mode = effectiveSlMode;
-    opt.outputWidth = outputWidth;
-    opt.outputHeight = outputHeight;
-    opt.sharpness = settings.dlssSharpness;
-    opt.colorBuffersHDR = sl::Boolean::eTrue; // Scene input is always linear FP16 HDR!
-    opt.useAutoExposure = settings.dlssAutoExposure ? sl::Boolean::eTrue : sl::Boolean::eFalse;
-    opt.dlaaPreset             = preset;
-    opt.qualityPreset          = preset;
-    opt.balancedPreset         = preset;
-    opt.performancePreset      = preset;
-    opt.ultraPerformancePreset = preset;
-    opt.ultraQualityPreset     = preset;
-
-    const sl::Result optRes = fnDLSSSetOptions_(viewport_, opt);
-    if (optRes != sl::Result::eOk) {
-        static bool s_loggedOptErr = false;
-        if (!s_loggedOptErr) {
-            s_loggedOptErr = true;
-            G2_LOG_WARN("slDLSSSetOptions failed: res=%d (mode=%u, %ux%u -> %ux%u)",
-                static_cast<int>(optRes), static_cast<unsigned>(effectiveSlMode),
-                renderWidth, renderHeight, outputWidth, outputHeight);
+    // Match sl::DLSSMode strictly to the actual incoming renderWidth/outputWidth ratio so
+    // native frames use eDLAA and single transition frames before GD3D11 OnResize finishes
+    // never trigger NGX 0xbad00005 (InvalidParameter).
+    sl::DLSSMode effectiveSlMode = ToSlDlssMode(mode);
+    if (renderWidth == outputWidth && renderHeight == outputHeight) {
+        effectiveSlMode = sl::DLSSMode::eDLAA;
+    } else if (outputWidth > 0) {
+        uint32_t expectedW = outputWidth;
+        uint32_t expectedH = outputHeight;
+        QueryOptimalDlssResolution(mode, outputWidth, outputHeight, expectedW, expectedH);
+        const int diffW = std::abs(static_cast<int>(renderWidth) - static_cast<int>(expectedW));
+        const int diffH = std::abs(static_cast<int>(renderHeight) - static_cast<int>(expectedH));
+        if (diffW > 16 || diffH > 16) {
+            const float ratio = static_cast<float>(renderWidth) / static_cast<float>(outputWidth);
+            if (ratio <= 0.38f)      effectiveSlMode = sl::DLSSMode::eUltraPerformance;
+            else if (ratio <= 0.54f) effectiveSlMode = sl::DLSSMode::eMaxPerformance;
+            else if (ratio <= 0.62f) effectiveSlMode = sl::DLSSMode::eBalanced;
+            else                     effectiveSlMode = sl::DLSSMode::eMaxQuality;
         }
-        return false;
+    }
+
+    const uint32_t modeKey = static_cast<uint32_t>(effectiveSlMode);
+    const bool optionsChanged =
+        !dlssOptionsValid_ ||
+        lastDlssMode_ != modeKey ||
+        lastDlssPreset_ != settings.dlssPreset ||
+        lastDlssOutW_ != outputWidth ||
+        lastDlssOutH_ != outputHeight ||
+        lastDlssAutoExp_ != settings.dlssAutoExposure ||
+        lastDlssSharpness_ != settings.dlssSharpness;
+
+    if (optionsChanged) {
+        sl::DLSSOptions opt{};
+        opt.mode = effectiveSlMode;
+        opt.outputWidth = outputWidth;
+        opt.outputHeight = outputHeight;
+        opt.sharpness = settings.dlssSharpness;
+        opt.colorBuffersHDR = sl::Boolean::eTrue; // Scene input is always linear FP16 HDR!
+        opt.useAutoExposure = settings.dlssAutoExposure ? sl::Boolean::eTrue : sl::Boolean::eFalse;
+        opt.dlaaPreset             = preset;
+        opt.qualityPreset          = preset;
+        opt.balancedPreset         = preset;
+        opt.performancePreset      = preset;
+        opt.ultraPerformancePreset = preset;
+        opt.ultraQualityPreset     = preset;
+
+        const sl::Result optRes = fnDLSSSetOptions_(viewport_, opt);
+        if (optRes != sl::Result::eOk) {
+            static bool s_loggedOptErr = false;
+            if (!s_loggedOptErr) {
+                s_loggedOptErr = true;
+                G2_LOG_WARN("slDLSSSetOptions failed: res=%d (mode=%u, %ux%u -> %ux%u)",
+                    static_cast<int>(optRes), static_cast<unsigned>(effectiveSlMode),
+                    renderWidth, renderHeight, outputWidth, outputHeight);
+            }
+            return false;
+        }
+
+        dlssOptionsValid_  = true;
+        lastDlssMode_      = modeKey;
+        lastDlssPreset_    = settings.dlssPreset;
+        lastDlssOutW_      = outputWidth;
+        lastDlssOutH_      = outputHeight;
+        lastDlssAutoExp_   = settings.dlssAutoExposure;
+        lastDlssSharpness_ = settings.dlssSharpness;
     }
 
     sl::Extent renderExt{ 0, 0, renderWidth, renderHeight };
@@ -485,11 +523,13 @@ bool StreamlineEngine::EvaluateDlssSuperResolution(
     sl::Resource resDepth    = MakeD3D12TexResource(depthTex,    depthState,       renderWidth, renderHeight, DXGI_FORMAT_R32_FLOAT);
     sl::Resource resMVec     = MakeD3D12TexResource(mvecTex,     mvecState,        renderWidth, renderHeight, DXGI_FORMAT_R16G16_FLOAT);
 
+    // Use eValidUntilEvaluate (NOT eOnlyValidNow!) for ScalingInput/Output so Streamline
+    // reads/writes our textures directly in-place instead of cloning 4K FP16 textures every frame!
     sl::ResourceTag tags[4] = {
-        sl::ResourceTag(&resInColor,  sl::kBufferTypeScalingInputColor,  sl::ResourceLifecycle::eOnlyValidNow, &renderExt),
-        sl::ResourceTag(&resOutColor, sl::kBufferTypeScalingOutputColor, sl::ResourceLifecycle::eOnlyValidNow, &outputExt),
-        sl::ResourceTag(&resDepth,    sl::kBufferTypeDepth,              sl::ResourceLifecycle::eValidUntilPresent, &renderExt),
-        sl::ResourceTag(&resMVec,     sl::kBufferTypeMotionVectors,      sl::ResourceLifecycle::eValidUntilPresent, &renderExt),
+        sl::ResourceTag(&resInColor,  sl::kBufferTypeScalingInputColor,  sl::ResourceLifecycle::eValidUntilEvaluate, &renderExt),
+        sl::ResourceTag(&resOutColor, sl::kBufferTypeScalingOutputColor, sl::ResourceLifecycle::eValidUntilEvaluate, &outputExt),
+        sl::ResourceTag(&resDepth,    sl::kBufferTypeDepth,              sl::ResourceLifecycle::eValidUntilPresent,  &renderExt),
+        sl::ResourceTag(&resMVec,     sl::kBufferTypeMotionVectors,      sl::ResourceLifecycle::eValidUntilPresent,  &renderExt),
     };
 
     if (fnSetTagForFrame_(*frameToken_, viewport_, tags, 4, cmdList) != sl::Result::eOk) {
@@ -608,6 +648,7 @@ void StreamlineEngine::PrepareFrameGeneration(
 }
 
 void StreamlineEngine::FreeDlssResources() {
+    dlssOptionsValid_ = false;
     if (caps_.initialized && fnFreeResources_) {
         fnFreeResources_(sl::kFeatureDLSS, viewport_);
     }

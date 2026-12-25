@@ -14,7 +14,7 @@ struct HotkeyConfig {
     uint32_t cycleToneMapper   = 0x76; // VK_F7
     uint32_t toggleFrameGen    = 0x78; // VK_F9
     uint32_t cycleFgMultiplier = 0x79; // VK_F10
-    uint32_t cycleReflexMode   = 0x7A; // VK_F11
+    uint32_t cycleReflexMode   = 0x2D; // VK_INSERT (avoids GD3D11 F11 settings menu!)
     uint32_t reloadConfig      = 0x7B; // VK_F12
 };
 
