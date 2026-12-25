@@ -124,7 +124,7 @@ bool D3D12Renderer::Initialize(const std::wstring& hostDir, const std::wstring& 
 void D3D12Renderer::Shutdown() {
     WaitForGpuIdle();
 
-    streamline_.FreeDlssResources();
+    streamline_.FreeAllResources();
     hdrPipeline_.Shutdown();
 
     for (auto& slot : importedSlots_) {
@@ -392,7 +392,7 @@ bool D3D12Renderer::CreateOrRecreateSwapChain(
         return true;
     }
 
-    streamline_.FreeDlssResources();
+    streamline_.FreeAllResources();
     swapChain_.Reset();
 
     DXGI_SWAP_CHAIN_DESC1 scDesc{};
@@ -592,9 +592,10 @@ bool D3D12Renderer::OpenSharedResources(const std::wstring& sessionPrefix, const
     return true;
 }
 
-void D3D12Renderer::RebuildDescriptorsForSlot(uint32_t slotIdx, bool useDlssOutput) {
+void D3D12Renderer::RebuildDescriptorsForSlot(uint32_t bbIdx, uint32_t slotIdx, bool useDlssOutput) {
     auto& slot = importedSlots_[slotIdx % ipc::kRingBufferCount];
     D3D12_CPU_DESCRIPTOR_HANDLE cpu = srvUavHeap_->GetCPUDescriptorHandleForHeapStart();
+    cpu.ptr += static_cast<SIZE_T>(bbIdx % kSwapBufferCount) * 4ull * srvUavDescriptorSize_;
 
     // Descriptor 0 (t0): Scene linear FP16 color (DLSS output or native shared color)
     ID3D12Resource* sceneSrc = useDlssOutput ? dlssOutputColor_.Get() : slot.colorTex.Get();
@@ -757,11 +758,13 @@ bool D3D12Renderer::RenderAndPresent(
         return false;
     }
 
-    // 1. Upload common Streamline camera constants
+    // 1. Advance DLSS-G flush/reset state machine and upload common Streamline camera constants
+    const bool fgForceReset = streamline_.AdvanceFrameGenState(settings, gameFocused);
     const bool dlssOrFgRequested =
         (static_cast<ipc::DlssMode>(settings.dlssMode) != ipc::DlssMode::Off) ||
-        (static_cast<ipc::FrameGenMode>(settings.frameGenMode) != ipc::FrameGenMode::Off);
-    streamline_.SetFrameConstants(camera, dlssOrFgRequested);
+        (static_cast<ipc::FrameGenMode>(settings.frameGenMode) != ipc::FrameGenMode::Off) ||
+        fgForceReset;
+    streamline_.SetFrameConstants(camera, dlssOrFgRequested, fgForceReset);
 
     // Transition imported textures to NON_PIXEL_SHADER_RESOURCE
     D3D12_RESOURCE_BARRIER preBarriers[4] = {
@@ -799,11 +802,12 @@ bool D3D12Renderer::RenderAndPresent(
     };
     cmdList_->ResourceBarrier(2, hdrPre);
 
-    RebuildDescriptorsForSlot(ringSlot, usedDlssOutput);
+    RebuildDescriptorsForSlot(bbIdx, ringSlot, usedDlssOutput);
 
     D3D12_GPU_DESCRIPTOR_HANDLE gpuBase = srvUavHeap_->GetGPUDescriptorHandleForHeapStart();
-    D3D12_GPU_DESCRIPTOR_HANDLE srvHandle = gpuBase;
-    D3D12_GPU_DESCRIPTOR_HANDLE uavHandle{ gpuBase.ptr + 2ull * srvUavDescriptorSize_ };
+    const uint64_t frameBaseOffset = static_cast<uint64_t>(bbIdx % kSwapBufferCount) * 4ull * srvUavDescriptorSize_;
+    D3D12_GPU_DESCRIPTOR_HANDLE srvHandle{ gpuBase.ptr + frameBaseOffset };
+    D3D12_GPU_DESCRIPTOR_HANDLE uavHandle{ gpuBase.ptr + frameBaseOffset + 2ull * srvUavDescriptorSize_ };
 
     const ipc::HdrConfigBlock effectiveHdr = ResolveEffectiveHdrConfig(settings.hdr);
 
@@ -914,6 +918,20 @@ bool D3D12Renderer::RenderAndPresent(
             renderWidth_, renderHeight_, outputWidth_, outputHeight_,
             outTelemetry.dlssActive, outTelemetry.dlssgActive, outTelemetry.dlssgActiveMultiplier,
             outTelemetry.activeHdrMode);
+    }
+
+    // Log settled FPS once after each DLSS/FG mode change for clean perf diagnostics
+    static uint32_t s_lastPerfKey = 0xFFFFFFFFu;
+    static uint32_t s_perfCountdown = 0;
+    const uint32_t perfKey = (settings.dlssMode & 0xFu) | ((settings.frameGenMode & 0xFu) << 4) | ((renderWidth_ & 0xFFFFu) << 8);
+    if (perfKey != s_lastPerfKey) {
+        s_lastPerfKey = perfKey;
+        s_perfCountdown = 90;
+    } else if (s_perfCountdown > 0 && --s_perfCountdown == 0) {
+        G2_LOG_INFO("[Perf] DLSS=%u (%ux%u -> %ux%u) FG=%u(%ux) -> Native=%.1f FPS, Presented=%.1f FPS, PCL=%.1f ms",
+            settings.dlssMode, renderWidth_, renderHeight_, outputWidth_, outputHeight_,
+            outTelemetry.dlssgActive, outTelemetry.dlssgActiveMultiplier,
+            outTelemetry.nativeFps, outTelemetry.presentedFps, outTelemetry.pcLatencyMs);
     }
 
     return true;

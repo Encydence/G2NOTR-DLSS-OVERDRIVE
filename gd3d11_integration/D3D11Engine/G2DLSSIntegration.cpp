@@ -229,6 +229,93 @@ DirectX::XMFLOAT4X4 G2DLSSIntegration::GetJitteredProjection(const DirectX::XMFL
     return result;
 }
 
+void G2DLSSIntegration::SetScaledViewports(
+    ID3D11DeviceContext* ctx,
+    UINT numViewports,
+    const D3D11_VIEWPORT* viewports) {
+    if (!ctx) {
+        return;
+    }
+    auto& self = Instance();
+    if (!viewports || numViewports != 1 || !self.IsActive()) {
+        ctx->RSSetViewports(numViewports, viewports);
+        return;
+    }
+
+    const uint32_t rw = self.renderWidth_;
+    const uint32_t rh = self.renderHeight_;
+    const uint32_t ow = self.outputWidth_;
+    const uint32_t oh = self.outputHeight_;
+    if (rw < 64 || rh < 64 || ow < 64 || oh < 64 || (rw == ow && rh == oh)) {
+        ctx->RSSetViewports(numViewports, viewports);
+        return;
+    }
+
+    // Probe currently bound RTV / DSV texture dimensions so we ONLY scale viewports
+    // targeting our scaled scene render targets (never shadowmaps or native SwapChain!).
+    ID3D11RenderTargetView* curRtv = nullptr;
+    ID3D11DepthStencilView* curDsv = nullptr;
+    ctx->OMGetRenderTargets(1, &curRtv, &curDsv);
+
+    uint32_t boundW = 0;
+    uint32_t boundH = 0;
+    ID3D11View* probe = curRtv ? static_cast<ID3D11View*>(curRtv) : static_cast<ID3D11View*>(curDsv);
+    if (probe) {
+        Microsoft::WRL::ComPtr<ID3D11Resource> res;
+        probe->GetResource(&res);
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> tex;
+        if (res && SUCCEEDED(res.As(&tex))) {
+            D3D11_TEXTURE2D_DESC td{};
+            tex->GetDesc(&td);
+            boundW = td.Width;
+            boundH = td.Height;
+        }
+    }
+    if (curRtv) curRtv->Release();
+    if (curDsv) curDsv->Release();
+
+    // If a non-scene target (e.g. 4096x4096 shadowmap, native SwapChain backbuffer, half-res blur)
+    // is bound, leave its viewport completely untouched!
+    if (boundW > 0 && (boundW != rw || boundH != rh)) {
+        ctx->RSSetViewports(numViewports, viewports);
+        return;
+    }
+
+    D3D11_VIEWPORT vp = viewports[0];
+    const uint32_t vpW = static_cast<uint32_t>(vp.Width + 0.5f);
+    const uint32_t vpH = static_cast<uint32_t>(vp.Height + 0.5f);
+
+    // Already exact full-frame render size (e.g. SetDefaultViewport using Resolution)
+    if (vp.TopLeftX <= 0.5f && vp.TopLeftY <= 0.5f && vpW == rw && vpH == rh) {
+        ctx->RSSetViewports(1, &vp);
+        return;
+    }
+
+    // Guard against unbound shadowmap viewports (e.g. 4096x4096 set before OMSetRenderTargets)
+    if (boundW == 0 && (vp.Width > static_cast<float>(ow) + 1.0f || vp.Height > static_cast<float>(oh) + 1.0f ||
+                        (vpW == vpH && vpW >= 256u))) {
+        ctx->RSSetViewports(1, &vp);
+        return;
+    }
+
+    const bool isDisplaySized =
+        (vpW == ow && vpH == oh) ||
+        (vp.TopLeftX + vp.Width > static_cast<float>(rw) + 1.0f) ||
+        (vp.TopLeftY + vp.Height > static_cast<float>(rh) + 1.0f) ||
+        (boundW == rw && boundH == rh && (vpW != rw || vpH != rh));
+
+    if (isDisplaySized) {
+        const float sx = static_cast<float>(rw) / static_cast<float>(ow);
+        const float sy = static_cast<float>(rh) / static_cast<float>(oh);
+        vp.TopLeftX *= sx;
+        vp.TopLeftY *= sy;
+        vp.Width    *= sx;
+        vp.Height   *= sy;
+    }
+
+    ctx->RSSetViewports(1, &vp);
+}
+
 void G2DLSSIntegration::BeginUIOverlayPass(ID3D11DeviceContext* context) {
     if (!context || !IsActive() || !uiOverlayRtv_) {
         return;

@@ -54,6 +54,15 @@ public:
     // Applies Halton(2,3) subpixel jitter to GD3D11's 3D projection matrix (leave UI unjittered!)
     DirectX::XMFLOAT4X4 GetJitteredProjection(const DirectX::XMFLOAT4X4& unjitteredProj) const;
 
+    // Scales display-space D3D11_VIEWPORTs (e.g. ZenGin 3840x2160) down to the active DLSS
+    // internal render resolution (e.g. 2560x1440) when rendering to the scaled HDRBackBuffer,
+    // while leaving shadowmaps, SwapChain backbuffer, and offscreen targets untouched.
+    static void SetScaledViewports(ID3D11DeviceContext* ctx, UINT numViewports, const D3D11_VIEWPORT* viewports);
+    template <typename T>
+    static void SetScaledViewports(const Microsoft::WRL::ComPtr<T>& ctx, UINT numViewports, const D3D11_VIEWPORT* viewports) {
+        SetScaledViewports(static_cast<ID3D11DeviceContext*>(ctx.Get()), numViewports, viewports);
+    }
+
     // Call right BEFORE GD3D11 renders 2D UI / HUD / menus / dialogs.
     // Binds our dedicated native-res RGBA8 UI overlay render target (cleared to transparent black)
     // so 2D UI stays crisp at native resolution and completely separated from DLSS SR / DLSS FG.

@@ -391,8 +391,11 @@ bool BridgeCore::SubmitFrame(const G2DLSS_FrameSubmitInfo* info) {
     static bool s_loggedCameraMatrices = false;
     if (!s_loggedCameraMatrices && info->resetHistory == 0) {
         s_loggedCameraMatrices = true;
-        G2_LOG_INFO("First 3D Camera (viewT=%d, projT=%d, revZ=%d, near=%.2f, far=%.0f): pos=(%.1f,%.1f,%.1f) proj=(%.3f,%.3f,%.5f,%.3f | %.3f,%.3f)",
+        D3D11_TEXTURE2D_DESC dDesc{};
+        info->depthTexture->GetDesc(&dDesc);
+        G2_LOG_INFO("First 3D Camera (viewT=%d, projT=%d, revZ=%d, near=%.2f, far=%.0f, depthFmt=%u %ux%u msaa=%u): pos=(%.1f,%.1f,%.1f) proj=(%.3f,%.3f,%.5f,%.3f | %.3f,%.3f)",
             viewWasTransposed ? 1 : 0, projWasTransposed ? 1 : 0, depthInverted ? 1 : 0, normNear, normFar,
+            static_cast<unsigned>(dDesc.Format), dDesc.Width, dDesc.Height, dDesc.SampleDesc.Count,
             info->cameraPos[0], info->cameraPos[1], info->cameraPos[2],
             cam.projMatrixUnjittered.m[0], cam.projMatrixUnjittered.m[5],
             cam.projMatrixUnjittered.m[10], cam.projMatrixUnjittered.m[11],
@@ -430,24 +433,21 @@ bool BridgeCore::SubmitFrame(const G2DLSS_FrameSubmitInfo* info) {
     cam.resetHistory = reset ? 1u : 0u;
 
     if (reset) {
+        prevView_ = cam.viewMatrix;
+        prevProj_ = cam.projMatrixUnjittered;
         prevViewProj_ = cam.viewProjUnjittered;
     }
     cam.prevViewProjUnjittered = prevViewProj_;
 
-    // Compute ClipToPrevClip = inverse(ViewProjCur) * ViewProjPrev
-    ipc::Float4x4 invViewProjCur{};
-    if (math::InvertMatrix4x4(cam.viewProjUnjittered, invViewProjCur)) {
-        cam.clipToPrevClip = math::MultiplyRowMajor(invViewProjCur, cam.prevViewProjUnjittered);
-    } else {
-        cam.clipToPrevClip = ipc::Float4x4{};
-    }
-
-    ipc::Float4x4 invViewProjPrev{};
-    if (math::InvertMatrix4x4(cam.prevViewProjUnjittered, invViewProjPrev)) {
-        cam.prevClipToClip = math::MultiplyRowMajor(invViewProjPrev, cam.viewProjUnjittered);
-    } else {
-        cam.prevClipToClip = ipc::Float4x4{};
-    }
+    // Compute ClipToPrevClip & PrevClipToClip in 64-bit double precision so large Gothic 2
+    // world coordinates (~30,000 cm) + Reversed-Z near=1, far=64000 suffer zero cancellation!
+    math::ComputeReprojectionMatricesDouble(
+        cam.viewMatrix,
+        cam.projMatrixUnjittered,
+        prevView_,
+        prevProj_,
+        cam.clipToPrevClip,
+        cam.prevClipToClip);
 
     // Populate current triple-buffered shared ring slot
     const uint32_t slotIdx = ringIndex_ % ipc::kRingBufferCount;
@@ -491,6 +491,8 @@ bool BridgeCore::SubmitFrame(const G2DLSS_FrameSubmitInfo* info) {
     shm->fenceValue = signaledFence;
     shm->settings.hdr.inputIsLinearHDR = info->inputIsLinearHdr ? 1u : 0u;
 
+    prevView_ = cam.viewMatrix;
+    prevProj_ = cam.projMatrixUnjittered;
     prevViewProj_ = cam.viewProjUnjittered;
     prevCameraPos_ = cam.cameraPos;
     prevCameraFwd_ = cam.cameraForward;

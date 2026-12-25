@@ -65,11 +65,14 @@ bool HotkeyController::Poll(HWND gameHwnd, uint32_t maxFgMultiplier, float edidM
         changed = true;
     }
 
-    // F9: Toggle DLSS Frame Generation (consistent with RDR2-DLSS-FG)
+    // F9: Toggle DLSS Frame Generation (consistent with RDR2-DLSS-FG; auto-enables Reflex when FG turns On)
     if (IsKeyPressedEdge(static_cast<int>(hk.toggleFrameGen), 4)) {
         s.frameGenMode = (s.frameGenMode == static_cast<uint32_t>(ipc::FrameGenMode::Off))
             ? static_cast<uint32_t>(ipc::FrameGenMode::On)
             : static_cast<uint32_t>(ipc::FrameGenMode::Off);
+        if (s.frameGenMode != 0 && s.reflexMode == static_cast<uint32_t>(ipc::ReflexMode::Off)) {
+            s.reflexMode = static_cast<uint32_t>(ipc::ReflexMode::LowLatency);
+        }
         outToast = (s.frameGenMode != 0) ? "FG ON" : "FG OFF";
         G2_LOG_INFO("[Hotkey] DLSS Frame Generation -> %s",
             ConfigManager::FrameGenModeToString(static_cast<ipc::FrameGenMode>(s.frameGenMode)));

@@ -65,7 +65,7 @@ private:
         const ipc::HdrConfigBlock& hdrCfg);
     bool CreateInternalBuffers(uint32_t outputWidth, uint32_t outputHeight, DXGI_FORMAT swapFormat);
     bool OpenSharedResources(const std::wstring& sessionPrefix, const ipc::SharedSurfaceDesc& surfDesc);
-    void RebuildDescriptorsForSlot(uint32_t slotIdx, bool useDlssOutput);
+    void RebuildDescriptorsForSlot(uint32_t bbIdx, uint32_t slotIdx, bool useDlssOutput);
     ipc::HdrConfigBlock ResolveEffectiveHdrConfig(const ipc::HdrConfigBlock& cfg) const;
     void ApplyHdrMetadata(const ipc::HdrConfigBlock& hdrCfg);
     void WaitForGpuIdle();

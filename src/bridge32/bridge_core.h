@@ -76,6 +76,8 @@ private:
     float curJitterY_ = 0.0f;
 
     bool hasPrevCamera_ = false;
+    ipc::Float4x4 prevView_{};
+    ipc::Float4x4 prevProj_{};
     ipc::Float4x4 prevViewProj_{};
     ipc::Float3 prevCameraPos_{};
     ipc::Float3 prevCameraFwd_{0.0f, 0.0f, 1.0f, 0.0f};

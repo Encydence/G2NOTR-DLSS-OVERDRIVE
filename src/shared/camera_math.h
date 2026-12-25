@@ -127,10 +127,10 @@ inline ipc::Float4x4 MultiplyRowMajor(const ipc::Float4x4& a, const ipc::Float4x
     return c;
 }
 
-// Robust 4x4 general matrix inversion (Gauss-Jordan / cofactor expansion)
-inline bool InvertMatrix4x4(const ipc::Float4x4& src, ipc::Float4x4& invOut) {
-    const float* m = src.m;
-    float inv[16]{};
+// High-precision 64-bit double 4x4 matrix inversion (avoids catastrophic cancellation
+// at Gothic 2's large world coordinates ~30,000 cm with Reversed-Z near=1, far=64000!)
+inline bool InvertMatrix4x4Double(const double m[16], double invOut[16]) {
+    double inv[16]{};
 
     inv[0]  =  m[5]*m[10]*m[15] - m[5]*m[11]*m[14] - m[9]*m[6]*m[15] + m[9]*m[7]*m[14] + m[13]*m[6]*m[11] - m[13]*m[7]*m[10];
     inv[4]  = -m[4]*m[10]*m[15] + m[4]*m[11]*m[14] + m[8]*m[6]*m[15] - m[8]*m[7]*m[14] - m[12]*m[6]*m[11] + m[12]*m[7]*m[10];
@@ -152,13 +152,83 @@ inline bool InvertMatrix4x4(const ipc::Float4x4& src, ipc::Float4x4& invOut) {
     inv[11] = -m[0]*m[5]*m[11]  + m[0]*m[7]*m[9]   + m[4]*m[1]*m[11] - m[4]*m[3]*m[9]  - m[8]*m[1]*m[7]   + m[8]*m[3]*m[5];
     inv[15] =  m[0]*m[5]*m[10]  - m[0]*m[6]*m[9]   - m[4]*m[1]*m[10] + m[4]*m[2]*m[9]  + m[8]*m[1]*m[6]   - m[8]*m[2]*m[5];
 
-    const float det = m[0]*inv[0] + m[1]*inv[4] + m[2]*inv[8] + m[3]*inv[12];
-    if (std::fabs(det) < 1e-12f) {
+    const double det = m[0]*inv[0] + m[1]*inv[4] + m[2]*inv[8] + m[3]*inv[12];
+    if (std::fabs(det) < 1e-18) {
         return false;
     }
-    const float invDet = 1.0f / det;
+    const double invDet = 1.0 / det;
     for (int i = 0; i < 16; ++i) {
-        invOut.m[i] = inv[i] * invDet;
+        invOut[i] = inv[i] * invDet;
+    }
+    return true;
+}
+
+inline void MultiplyRowMajorDouble(const double a[16], const double b[16], double out[16]) {
+    for (int r = 0; r < 4; ++r) {
+        for (int col = 0; col < 4; ++col) {
+            out[r * 4 + col] =
+                a[r * 4 + 0] * b[0 * 4 + col] +
+                a[r * 4 + 1] * b[1 * 4 + col] +
+                a[r * 4 + 2] * b[2 * 4 + col] +
+                a[r * 4 + 3] * b[3 * 4 + col];
+        }
+    }
+}
+
+// Robust 4x4 general matrix inversion computed internally in 64-bit double precision
+inline bool InvertMatrix4x4(const ipc::Float4x4& src, ipc::Float4x4& invOut) {
+    double m[16]{};
+    double inv[16]{};
+    for (int i = 0; i < 16; ++i) {
+        m[i] = static_cast<double>(src.m[i]);
+    }
+    if (!InvertMatrix4x4Double(m, inv)) {
+        return false;
+    }
+    for (int i = 0; i < 16; ++i) {
+        invOut.m[i] = static_cast<float>(inv[i]);
+    }
+    return true;
+}
+
+// Compute ClipToPrevClip = inv(ProjCur) * (inv(ViewCur) * ViewPrev) * ProjPrev in 64-bit double precision.
+// Factoring inv(ViewCur) * ViewPrev cancels out Gothic 2's large world translation (~30,000 cm) cleanly!
+inline bool ComputeReprojectionMatricesDouble(
+    const ipc::Float4x4& viewCur,
+    const ipc::Float4x4& projCur,
+    const ipc::Float4x4& viewPrev,
+    const ipc::Float4x4& projPrev,
+    ipc::Float4x4& outClipToPrevClip,
+    ipc::Float4x4& outPrevClipToClip) {
+    double vCur[16]{}, pCur[16]{}, vPrev[16]{}, pPrev[16]{};
+    for (int i = 0; i < 16; ++i) {
+        vCur[i]  = static_cast<double>(viewCur.m[i]);
+        pCur[i]  = static_cast<double>(projCur.m[i]);
+        vPrev[i] = static_cast<double>(viewPrev.m[i]);
+        pPrev[i] = static_cast<double>(projPrev.m[i]);
+    }
+
+    double invVCur[16]{}, invPCur[16]{}, invVPrev[16]{}, invPPrev[16]{};
+    if (!InvertMatrix4x4Double(vCur, invVCur) || !InvertMatrix4x4Double(pCur, invPCur) ||
+        !InvertMatrix4x4Double(vPrev, invVPrev) || !InvertMatrix4x4Double(pPrev, invPPrev)) {
+        outClipToPrevClip = ipc::Float4x4{};
+        outPrevClipToClip = ipc::Float4x4{};
+        return false;
+    }
+
+    double curToPrevView[16]{}, tmp1[16]{}, c2p[16]{};
+    MultiplyRowMajorDouble(invVCur, vPrev, curToPrevView);
+    MultiplyRowMajorDouble(invPCur, curToPrevView, tmp1);
+    MultiplyRowMajorDouble(tmp1, pPrev, c2p);
+
+    double prevToCurView[16]{}, tmp2[16]{}, p2c[16]{};
+    MultiplyRowMajorDouble(invVPrev, vCur, prevToCurView);
+    MultiplyRowMajorDouble(invPPrev, prevToCurView, tmp2);
+    MultiplyRowMajorDouble(tmp2, pCur, p2c);
+
+    for (int i = 0; i < 16; ++i) {
+        outClipToPrevClip.m[i] = static_cast<float>(c2p[i]);
+        outPrevClipToClip.m[i] = static_cast<float>(p2c[i]);
     }
     return true;
 }

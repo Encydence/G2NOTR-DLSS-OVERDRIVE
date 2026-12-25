@@ -185,6 +185,10 @@ bool StreamlineEngine::LoadAndInit(const std::wstring& hostDir, const std::wstri
 
 void StreamlineEngine::Shutdown() {
     dlssOptionsValid_ = false;
+    wasDlssgActive_ = false;
+    lastAppliedNumGenFrames_ = 0;
+    dlssgFlushFrames_ = 0;
+    dlssgPostEnableResetFrames_ = 0;
     if (caps_.initialized && fnShutdown_) {
         fnShutdown_();
     }
@@ -387,7 +391,40 @@ void StreamlineEngine::MarkPresentEnd() {
     }
 }
 
-bool StreamlineEngine::SetFrameConstants(const ipc::FrameCameraData& cam, bool dlssOrFgActive) {
+bool StreamlineEngine::AdvanceFrameGenState(const ipc::ModSettingsBlock& settings, bool gameFocused) {
+    const auto fgMode = static_cast<ipc::FrameGenMode>(settings.frameGenMode);
+    const bool wantDlssg = caps_.dlssgSupported && (fgMode != ipc::FrameGenMode::Off) && gameFocused;
+    const uint32_t targetGen = std::clamp(
+        settings.frameGenMultiplier > 1 ? (settings.frameGenMultiplier - 1u) : 1u,
+        1u,
+        std::max(1u, caps_.dlssgMaxGeneratedFrames));
+
+    if (wantDlssg && lastAppliedNumGenFrames_ != 0 && targetGen != lastAppliedNumGenFrames_) {
+        G2_LOG_INFO("DLSS-G multiplier changed (%ux -> %ux); flushing temporal history cleanly.",
+            lastAppliedNumGenFrames_ + 1u, targetGen + 1u);
+        lastAppliedNumGenFrames_ = targetGen;
+        dlssgFlushFrames_ = 3;
+        dlssgPostEnableResetFrames_ = 2;
+    }
+
+    dlssgFlushThisFrame_ = (dlssgFlushFrames_ > 0);
+    if (dlssgFlushThisFrame_) {
+        --dlssgFlushFrames_;
+    }
+
+    dlssgAllowThisFrame_ = wantDlssg && !dlssgFlushThisFrame_;
+    if (dlssgAllowThisFrame_ && !wasDlssgActive_) {
+        dlssgPostEnableResetFrames_ = std::max(dlssgPostEnableResetFrames_, 2u);
+    }
+
+    bool forceReset = dlssgFlushThisFrame_ || (dlssgPostEnableResetFrames_ > 0);
+    if (dlssgAllowThisFrame_ && dlssgPostEnableResetFrames_ > 0) {
+        --dlssgPostEnableResetFrames_;
+    }
+    return forceReset;
+}
+
+bool StreamlineEngine::SetFrameConstants(const ipc::FrameCameraData& cam, bool dlssOrFgActive, bool forceReset) {
     if (!caps_.initialized || !fnSetConstants_ || !frameToken_ || !dlssOrFgActive) {
         return false;
     }
@@ -416,7 +453,7 @@ bool StreamlineEngine::SetFrameConstants(const ipc::FrameCameraData& cam, bool d
     c.depthInverted = cam.depthInverted ? sl::Boolean::eTrue : sl::Boolean::eFalse;
     c.cameraMotionIncluded = sl::Boolean::eTrue;
     c.motionVectors3D = sl::Boolean::eFalse;
-    c.reset = cam.resetHistory ? sl::Boolean::eTrue : sl::Boolean::eFalse;
+    c.reset = (cam.resetHistory || forceReset) ? sl::Boolean::eTrue : sl::Boolean::eFalse;
     c.orthographicProjection = sl::Boolean::eFalse;
     c.motionVectorsDilated = sl::Boolean::eFalse;
     c.motionVectorsJittered = cam.mvJittered ? sl::Boolean::eTrue : sl::Boolean::eFalse;
@@ -577,28 +614,33 @@ void StreamlineEngine::PrepareFrameGeneration(
     }
 
     const auto fgMode = static_cast<ipc::FrameGenMode>(settings.frameGenMode);
-    const bool enableFg = (fgMode != ipc::FrameGenMode::Off) && gameFocused;
+    const bool enableFg = dlssgAllowThisFrame_ && (fgMode != ipc::FrameGenMode::Off) && gameFocused;
 
     sl::DLSSGOptions opt{};
-    if (!enableFg) {
-        opt.mode = sl::DLSSGMode::eOff;
-    } else if (fgMode == ipc::FrameGenMode::Auto) {
-        opt.mode = sl::DLSSGMode::eAuto;
-    } else if (fgMode == ipc::FrameGenMode::Dynamic) {
-        opt.mode = sl::DLSSGMode::eDynamic;
-    } else {
-        opt.mode = sl::DLSSGMode::eOn;
-    }
-
     const uint32_t desiredGen = std::clamp(
         settings.frameGenMultiplier > 1 ? (settings.frameGenMultiplier - 1u) : 1u,
         1u,
         std::max(1u, caps_.dlssgMaxGeneratedFrames));
 
-    opt.numFramesToGenerate = desiredGen;
-    opt.flags = static_cast<sl::DLSSGFlags>(
-        static_cast<uint32_t>(sl::DLSSGFlags::eRetainResourcesWhenOff) |
-        static_cast<uint32_t>(sl::DLSSGFlags::eEnableFullscreenMenuDetection));
+    if (!enableFg) {
+        opt.mode = sl::DLSSGMode::eOff;
+        opt.numFramesToGenerate = 1;
+        // Release stale optical-flow / swapchain history cleanly when turned Off or flushing multiplier
+        // (avoids Streamline getting stuck in inactive state when toggled Off -> On via F9!)
+        opt.flags = static_cast<sl::DLSSGFlags>(0);
+    } else {
+        if (fgMode == ipc::FrameGenMode::Auto) {
+            opt.mode = sl::DLSSGMode::eAuto;
+        } else if (fgMode == ipc::FrameGenMode::Dynamic) {
+            opt.mode = sl::DLSSGMode::eDynamic;
+        } else {
+            opt.mode = sl::DLSSGMode::eOn;
+        }
+        opt.numFramesToGenerate = desiredGen;
+        // Omit eEnableFullscreenMenuDetection so standing still in Gothic 2 never falsely pauses FG!
+        opt.flags = static_cast<sl::DLSSGFlags>(0);
+    }
+
     opt.numBackBuffers = backbufferCount;
     opt.mvecDepthWidth = renderWidth;
     opt.mvecDepthHeight = renderHeight;
@@ -610,9 +652,14 @@ void StreamlineEngine::PrepareFrameGeneration(
     opt.hudLessBufferFormat = static_cast<uint32_t>(backbufferFormat);
     opt.uiBufferFormat = uiOverlayTex ? static_cast<uint32_t>(DXGI_FORMAT_R8G8B8A8_UNORM) : 0u;
 
-    fnDLSSGSetOptions_(viewport_, opt);
+    const sl::Result setRes = fnDLSSGSetOptions_(viewport_, opt);
+    if (setRes != sl::Result::eOk) {
+        G2_LOG_WARN("slDLSSGSetOptions(mode=%u, gen=%u) failed: res=%d",
+            static_cast<unsigned>(opt.mode), opt.numFramesToGenerate, static_cast<int>(setRes));
+    }
 
     if (!enableFg) {
+        wasDlssgActive_ = false;
         return;
     }
 
@@ -637,12 +684,29 @@ void StreamlineEngine::PrepareFrameGeneration(
 
     fnSetTagForFrame_(*frameToken_, viewport_, tags.data(), static_cast<uint32_t>(tags.size()), cmdList);
 
+    caps_.dlssgActive = (setRes == sl::Result::eOk);
+    caps_.dlssgActiveMultiplier = caps_.dlssgActive ? (1u + desiredGen) : 1u;
+    if (caps_.dlssgActive) {
+        lastAppliedNumGenFrames_ = desiredGen;
+        wasDlssgActive_ = true;
+    }
+
     if (fnDLSSGGetState_) {
         sl::DLSSGState state{};
-        if (fnDLSSGGetState_(viewport_, state, &opt) == sl::Result::eOk && state.status == sl::DLSSGStatus::eOk) {
-            caps_.dlssgMaxGeneratedFrames = std::max(1u, state.numFramesToGenerateMax);
-            caps_.dlssgActiveMultiplier = std::max(1u, state.numFramesActuallyPresented);
-            caps_.dlssgActive = (state.numFramesActuallyPresented > 1u);
+        if (fnDLSSGGetState_(viewport_, state, nullptr) == sl::Result::eOk) {
+            if (state.numFramesToGenerateMax >= 1u) {
+                caps_.dlssgMaxGeneratedFrames = state.numFramesToGenerateMax;
+            }
+            if (state.status == sl::DLSSGStatus::eOk && state.numFramesActuallyPresented >= 1u) {
+                caps_.dlssgActiveMultiplier = state.numFramesActuallyPresented;
+            } else if (state.status != sl::DLSSGStatus::eOk) {
+                static uint32_t s_lastWarnStatus = 0;
+                const uint32_t stCode = static_cast<uint32_t>(state.status);
+                if (stCode != s_lastWarnStatus) {
+                    s_lastWarnStatus = stCode;
+                    G2_LOG_WARN("slDLSSGGetState reported status=%u (presented=%u)", stCode, state.numFramesActuallyPresented);
+                }
+            }
         }
     }
 }
@@ -651,6 +715,17 @@ void StreamlineEngine::FreeDlssResources() {
     dlssOptionsValid_ = false;
     if (caps_.initialized && fnFreeResources_) {
         fnFreeResources_(sl::kFeatureDLSS, viewport_);
+    }
+}
+
+void StreamlineEngine::FreeAllResources() {
+    dlssOptionsValid_ = false;
+    wasDlssgActive_ = false;
+    dlssgFlushFrames_ = 0;
+    dlssgPostEnableResetFrames_ = 2;
+    if (caps_.initialized && fnFreeResources_) {
+        fnFreeResources_(sl::kFeatureDLSS, viewport_);
+        fnFreeResources_(sl::kFeatureDLSS_G, viewport_);
     }
 }
 

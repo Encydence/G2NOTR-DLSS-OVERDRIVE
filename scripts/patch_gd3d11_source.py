@@ -176,9 +176,15 @@ def patch_graphics_engine_base(gd3d11_root: Path) -> list[str]:
     )
     text, jitter_count = re.subn(proj_pattern, proj_replacement, text)
     if jitter_count > 0:
-        print(f"  [Hook 1b/5] Patched {jitter_count} 3D projection uploads -> Halton(2,3) DLSS Jitter")
+        print(f"  [Hook 1b/6] Patched {jitter_count} 3D projection uploads -> Halton(2,3) DLSS Jitter")
     else:
-        print("  [Hook 1b/5] Note: No 'const XMFLOAT4X4& proj = Engine::GAPI->GetProjectionMatrix();' anchors found.")
+        print("  [Hook 1b/6] Note: No 'const XMFLOAT4X4& proj = Engine::GAPI->GetProjectionMatrix();' anchors found.")
+
+    # Hook 1c: Route RSSetViewports through G2DLSSIntegration::SetScaledViewports so ZenGin's
+    # display-space viewports (3840x2160) scale cleanly to DLSS internal render targets (2560x1440 etc.)!
+    vp_pattern = r"([A-Za-z_]\w*(?:::[A-Za-z_]\w*)*(?:\s*\(\s*\))?(?:\s*(?:\.|->)\s*[A-Za-z_]\w*(?:\s*\(\s*\))?)*)\s*->\s*RSSetViewports\s*\("
+    text, vp_count = re.subn(vp_pattern, r"G2DLSSIntegration::SetScaledViewports( \1, ", text)
+    print(f"  [Hook 1c/6] Routed {vp_count} RSSetViewports calls in D3D11GraphicsEngineBase.cpp -> DLSS Scaled Viewport")
 
     write_text(base_cpp, text)
     return errors
@@ -467,6 +473,11 @@ def patch_graphics_engine(gd3d11_root: Path) -> list[str]:
             errors.append("Anchor not found inside D3D11GraphicsEngine::Present()")
     else:
         errors.append("Anchor not found: D3D11GraphicsEngine::Present")
+
+    # Hook 6: Route RSSetViewports in D3D11GraphicsEngine.cpp through G2DLSSIntegration::SetScaledViewports
+    vp_pattern = r"([A-Za-z_]\w*(?:::[A-Za-z_]\w*)*(?:\s*\(\s*\))?(?:\s*(?:\.|->)\s*[A-Za-z_]\w*(?:\s*\(\s*\))?)*)\s*->\s*RSSetViewports\s*\("
+    text, vp_count = re.subn(vp_pattern, r"G2DLSSIntegration::SetScaledViewports( \1, ", text)
+    print(f"  [Hook 6/6] Routed {vp_count} RSSetViewports calls in D3D11GraphicsEngine.cpp -> DLSS Scaled Viewport")
 
     write_text(eng_cpp, text)
     return errors

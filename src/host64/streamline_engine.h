@@ -59,8 +59,11 @@ public:
     void MarkPresentStart();
     void MarkPresentEnd();
 
-    // Sets common camera constants for DLSS SR and DLSS FG
-    bool SetFrameConstants(const ipc::FrameCameraData& cam, bool dlssOrFgActive);
+    // Sets common camera constants for DLSS SR and DLSS FG (may force reset during FG re-enable / flush)
+    bool SetFrameConstants(const ipc::FrameCameraData& cam, bool dlssOrFgActive, bool forceReset = false);
+
+    // Evaluates whether DLSS-G needs a flush/reset this frame (call before SetFrameConstants!)
+    bool AdvanceFrameGenState(const ipc::ModSettingsBlock& settings, bool gameFocused);
 
     // Evaluates DLSS Super Resolution (inputColor -> upscaledColor) on cmdList
     bool EvaluateDlssSuperResolution(
@@ -100,6 +103,7 @@ public:
         bool gameFocused);
 
     void FreeDlssResources();
+    void FreeAllResources();
     float QueryAveragePcLatencyMs();
 
     const StreamlineCapabilities& Caps() const { return caps_; }
@@ -168,6 +172,14 @@ private:
     uint32_t lastDlssOutH_      = 0;
     uint32_t lastDlssAutoExp_   = 0;
     float    lastDlssSharpness_ = -1.0f;
+
+    // DLSS-G toggle & MFG multiplier flush state machine (matches RDR2-DLSS-FG)
+    bool     wasDlssgActive_             = false;
+    bool     dlssgAllowThisFrame_        = false;
+    bool     dlssgFlushThisFrame_        = false;
+    uint32_t lastAppliedNumGenFrames_    = 0;
+    uint32_t dlssgFlushFrames_           = 0;
+    uint32_t dlssgPostEnableResetFrames_ = 0;
 };
 
 } // namespace g2dlss::host64
