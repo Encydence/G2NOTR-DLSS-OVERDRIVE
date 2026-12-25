@@ -66,7 +66,9 @@ bool ConfigManager::Load(const std::wstring& iniPath) {
     config_.hostExecutable = ReadIniString(iniPath_, L"General", L"HostExecutable", L"G2_DLSS_Host64.exe");
 
     s.dlssMode = static_cast<uint32_t>(std::clamp(ReadIniInt(iniPath_, L"DLSS", L"Mode", 2), 0, 5));
-    s.dlssPreset = static_cast<uint32_t>(ReadIniInt(iniPath_, L"DLSS", L"Preset", static_cast<int>(ipc::DlssPreset::PresetK)));
+    // Exclusively use DLSS 4.5 Transformer Preset M across all modes for now
+    (void)ReadIniInt(iniPath_, L"DLSS", L"Preset", static_cast<int>(ipc::DlssPreset::PresetM));
+    s.dlssPreset = static_cast<uint32_t>(ipc::DlssPreset::PresetM);
     s.dlssSharpness = std::clamp(ReadIniFloat(iniPath_, L"DLSS", L"Sharpness", 0.0f), 0.0f, 1.0f);
     s.dlssAutoExposure = ReadIniInt(iniPath_, L"DLSS", L"AutoExposure", 1) != 0 ? 1u : 0u;
 
@@ -182,6 +184,8 @@ const char* ConfigManager::DlssPresetToString(ipc::DlssPreset p) {
         case ipc::DlssPreset::PresetE: return "Preset E";
         case ipc::DlssPreset::PresetJ: return "Preset J (Transformer)";
         case ipc::DlssPreset::PresetK: return "Preset K (Transformer)";
+        case ipc::DlssPreset::PresetL: return "Preset L (Transformer)";
+        case ipc::DlssPreset::PresetM: return "Preset M (Transformer)";
         default:                       return "Custom";
     }
 }

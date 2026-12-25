@@ -275,9 +275,11 @@ def patch_graphics_engine(gd3d11_root: Path) -> list[str]:
             "    }\n"
         )
 
-        # CRITICAL: Keep zCView::SetWindowMode at native bbres (3840x2160) so ZenGin's Vid_SetMode
-        # NEVER re-enters OnBeginFrame() before WorldShadowmap1 exists and NEVER rejects Balanced (2227x1253)!
-        # zCView::SetVirtualMode immediately below still uses scaled Resolution (just like stock GothicUIScale).
+        # CRITICAL: Keep zCView::SetWindowMode AND zCView::SetVirtualMode at native bbres (3840x2160)!
+        #   - SetWindowMode(bbres): prevents ZenGin Vid_SetMode re-entry crashes & Balanced (2227x1253) rejection.
+        #   - SetVirtualMode(bbres/UIScale): keeps Gothic 2 HUD/fonts/inventory at identical native 4K proportions
+        #     across ALL DLSS presets (Quality/Balanced/Performance/Ultra Perf no longer blow up the UI!).
+        #     BindViewportInformation + SetViewport map 4K virtual UI coordinates cleanly into Resolution.
         body_winmode_fixed, winmode_count = re.subn(
             r"zCView::SetWindowMode\s*\(\s*Resolution\.x\s*,\s*Resolution\.y\s*,",
             "zCView::SetWindowMode(\n        bbres.x,\n        bbres.y,",
@@ -286,32 +288,51 @@ def patch_graphics_engine(gd3d11_root: Path) -> list[str]:
         )
         if winmode_count > 0:
             body = body_winmode_fixed
-            print("  [Hook 2a/7] Patched zCView::SetWindowMode -> native bbres (prevents startup Vid_SetMode crash)")
+            print("  [Hook 2a/8] Patched zCView::SetWindowMode -> native bbres (prevents startup Vid_SetMode crash)")
         else:
             errors.append("Anchor not found: zCView::SetWindowMode(Resolution.x, Resolution.y, ...)")
+
+        body_virt_fixed, virt_count = re.subn(
+            r"zCView::SetVirtualMode\s*\(\s*static_cast<int>\s*\(\s*Resolution\.x\s*/([^,\n]+)\)\s*,\s*static_cast<int>\s*\(\s*Resolution\.y\s*/([^,\n]+)\)\s*,",
+            r"zCView::SetVirtualMode(\n        static_cast<int>(bbres.x /\1),\n        static_cast<int>(bbres.y /\2),",
+            body,
+            count=1,
+        )
+        if virt_count > 0:
+            body = body_virt_fixed
+            print("  [Hook 2b/8] Patched OnResize zCView::SetVirtualMode -> native bbres (constant HUD size across DLSS presets)")
+        else:
+            errors.append("Anchor not found: OnResize zCView::SetVirtualMode(Resolution.x / ..., Resolution.y / ...)")
 
         # Inject right AFTER `INT2 bbres = GetBackbufferResolution();` and BEFORE `zCView::SetWindowMode(`!
         bbres_anchor = re.search(r"([ \t]*INT2\s+bbres\s*=\s*GetBackbufferResolution\s*\(\s*\)\s*;)", body)
         if bbres_anchor:
             new_body = capture_snippet + body[: bbres_anchor.end()] + scale_snippet + body[bbres_anchor.end() :]
             text = text[: open_b + 1] + new_body + text[close_b:]
-            print("  [Hook 2b/7] Patched D3D11GraphicsEngine::OnResize -> Pre-SetVirtualMode True DLSS Resolution Scaling")
+            print("  [Hook 2c/8] Patched D3D11GraphicsEngine::OnResize -> True DLSS Internal Resolution Scaling")
         else:
             dsb_anchor = re.search(r"([ \t]*//[ \t]*Recreate DepthStencilBuffer)", body)
             if dsb_anchor:
                 new_body = capture_snippet + body[: dsb_anchor.start()] + scale_snippet + body[dsb_anchor.start() :]
                 text = text[: open_b + 1] + new_body + text[close_b:]
-                print("  [Hook 2b/7] Patched D3D11GraphicsEngine::OnResize (DepthStencilBuffer fallback)")
+                print("  [Hook 2c/8] Patched D3D11GraphicsEngine::OnResize (DepthStencilBuffer fallback)")
             else:
                 errors.append("Anchor not found inside D3D11GraphicsEngine::OnResize")
     else:
-        print("  [Hook 2/7] Note: D3D11GraphicsEngine::OnResize not found; lazy init in Present() will handle initialization.")
+        print("  [Hook 2/8] Note: D3D11GraphicsEngine::OnResize not found; lazy init in Present() will handle initialization.")
 
-    # Hook 2c: D3D11GraphicsEngine::OnBeginFrame -> Re-entrancy / null-buffer guard + bind Resolution viewport for HDRBackBuffer
+    # Hook 2d: D3D11GraphicsEngine::OnBeginFrame -> Re-entrancy guard + keep SetVirtualMode at native display res + HDR viewport
     begin_span = extract_function_span(text, r"D3D11GraphicsEngine::OnBeginFrame\s*\([^)]*\)")
     if begin_span:
         open_b, close_b = begin_span
         b_body = text[open_b + 1 : close_b]
+        # Keep OnBeginFrame's SetVirtualMode at native display size too so HUD never blows up on Frame 1
+        b_body, _ = re.subn(
+            r"zCView::SetVirtualMode\s*\(\s*static_cast<int>\s*\(\s*Resolution\.x\s*/([^,\n]+)\)\s*,\s*static_cast<int>\s*\(\s*Resolution\.y\s*/([^,\n]+)\)\s*,",
+            r"zCView::SetVirtualMode(\n            static_cast<int>((g2OverdriveDisplayW >= 64 ? g2OverdriveDisplayW : Resolution.x) /\1),\n            static_cast<int>((g2OverdriveDisplayH >= 64 ? g2OverdriveDisplayH : Resolution.y) /\2),",
+            b_body,
+            count=1,
+        )
         guard_snippet = (
             "\n    // --- G2NOTR-DLSS-OVERDRIVE: Guard against re-entrant BeginScene() during OnResize/Vid_SetMode ---\n"
             "    if ( g2OverdriveInOnResize || !SwapChain.Get() || !WorldShadowmap1 || !HDRBackBuffer || !DepthStencilBuffer ) {\n"
@@ -340,11 +361,11 @@ def patch_graphics_engine(gd3d11_root: Path) -> list[str]:
         else:
             b_body = guard_snippet + b_body
         text = text[: open_b + 1] + b_body + text[close_b:]
-        print("  [Hook 2c/7] Patched D3D11GraphicsEngine::OnBeginFrame -> re-entrancy guard + HDRBackBuffer viewport")
+        print("  [Hook 2d/8] Patched D3D11GraphicsEngine::OnBeginFrame -> guard + native SetVirtualMode + HDRBackBuffer viewport")
     else:
         errors.append("Anchor not found: D3D11GraphicsEngine::OnBeginFrame")
 
-    # Hook 2d: D3D11GraphicsEngine::SetViewport -> Scale native-display D3D7 viewports to DLSS Resolution
+    # Hook 2e: D3D11GraphicsEngine::SetViewport -> Scale all D3D7 viewports (native display space -> DLSS Resolution)
     # (Shadowmaps call Context->RSSetViewports directly and NEVER enter SetViewport, so shadows stay untouched!)
     setvp_span = extract_function_span(text, r"D3D11GraphicsEngine::SetViewport\s*\([^)]*\)")
     if setvp_span:
@@ -354,27 +375,61 @@ def patch_graphics_engine(gd3d11_root: Path) -> list[str]:
         if rsset_match:
             vp_scale_snippet = (
                 "\n    // --- G2NOTR-DLSS-OVERDRIVE: Scale native-display D3D7 viewports into DLSS render Resolution ---\n"
+                "    // Since SetVirtualMode stays at native display resolution (4K), all D3D7 viewports (including\n"
+                "    // inventory 3D preview sub-viewports) arrive in native display space and scale cleanly here.\n"
                 "    if ( g2OverdriveDisplayW >= 64 && g2OverdriveDisplayH >= 64 &&\n"
                 "         Resolution.x >= 64 && Resolution.y >= 64 &&\n"
                 "         (Resolution.x != g2OverdriveDisplayW || Resolution.y != g2OverdriveDisplayH) ) {\n"
-                "        if ( viewport.TopLeftX + viewport.Width > static_cast<float>(Resolution.x) + 1.0f ||\n"
-                "             viewport.TopLeftY + viewport.Height > static_cast<float>(Resolution.y) + 1.0f ) {\n"
-                "            const float g2Sx = static_cast<float>(Resolution.x) / static_cast<float>(g2OverdriveDisplayW);\n"
-                "            const float g2Sy = static_cast<float>(Resolution.y) / static_cast<float>(g2OverdriveDisplayH);\n"
-                "            viewport.TopLeftX *= g2Sx;\n"
-                "            viewport.TopLeftY *= g2Sy;\n"
-                "            viewport.Width    *= g2Sx;\n"
-                "            viewport.Height   *= g2Sy;\n"
-                "        }\n"
+                "        const float g2Sx = static_cast<float>(Resolution.x) / static_cast<float>(g2OverdriveDisplayW);\n"
+                "        const float g2Sy = static_cast<float>(Resolution.y) / static_cast<float>(g2OverdriveDisplayH);\n"
+                "        viewport.TopLeftX *= g2Sx;\n"
+                "        viewport.TopLeftY *= g2Sy;\n"
+                "        viewport.Width    *= g2Sx;\n"
+                "        viewport.Height   *= g2Sy;\n"
                 "    }\n"
             )
             vp_body = vp_body[: rsset_match.start()] + vp_scale_snippet + vp_body[rsset_match.start() :]
             text = text[: open_b + 1] + vp_body + text[close_b:]
-            print("  [Hook 2d/7] Patched D3D11GraphicsEngine::SetViewport -> safe D3D7 viewport scaling (shadows untouched)")
+            print("  [Hook 2e/8] Patched D3D11GraphicsEngine::SetViewport -> D3D7 display->DLSS viewport scaling")
         else:
             errors.append("Anchor not found inside D3D11GraphicsEngine::SetViewport")
     else:
         errors.append("Anchor not found: D3D11GraphicsEngine::SetViewport")
+
+    # Hook 2f: D3D11GraphicsEngine::BindViewportInformation -> Map 4K virtual UI vertices onto DLSS Resolution viewport!
+    # Ensures health bar, dialogue text, inventory, and menus keep exact native 4K proportions in EVERY DLSS preset.
+    bindvp_span = extract_function_span(text, r"D3D11GraphicsEngine::BindViewportInformation\s*\([^)]*\)")
+    if bindvp_span:
+        open_b, close_b = bindvp_span
+        bvp_body = text[open_b + 1 : close_b]
+        bvp_pattern = (
+            r"Temp2Float2\[0\]\.x\s*=\s*vp\.TopLeftX\s*/\s*scale\s*;\s*"
+            r"Temp2Float2\[0\]\.y\s*=\s*vp\.TopLeftY\s*/\s*scale\s*;\s*"
+            r"Temp2Float2\[1\]\.x\s*=\s*vp\.Width\s*/\s*scale\s*;\s*"
+            r"Temp2Float2\[1\]\.y\s*=\s*vp\.Height\s*/\s*scale\s*;"
+        )
+        bvp_replacement = (
+            "float g2UiScaleX = scale;\n"
+            "    float g2UiScaleY = scale;\n"
+            "    if ( g2OverdriveDisplayW >= 64 && g2OverdriveDisplayH >= 64 &&\n"
+            "         Resolution.x >= 64 && Resolution.y >= 64 &&\n"
+            "         (Resolution.x != g2OverdriveDisplayW || Resolution.y != g2OverdriveDisplayH) ) {\n"
+            "        g2UiScaleX *= static_cast<float>(Resolution.x) / static_cast<float>(g2OverdriveDisplayW);\n"
+            "        g2UiScaleY *= static_cast<float>(Resolution.y) / static_cast<float>(g2OverdriveDisplayH);\n"
+            "    }\n"
+            "    Temp2Float2[0].x = vp.TopLeftX / g2UiScaleX;\n"
+            "    Temp2Float2[0].y = vp.TopLeftY / g2UiScaleY;\n"
+            "    Temp2Float2[1].x = vp.Width / g2UiScaleX;\n"
+            "    Temp2Float2[1].y = vp.Height / g2UiScaleY;"
+        )
+        bvp_body_new, bvp_cnt = re.subn(bvp_pattern, bvp_replacement, bvp_body, count=1)
+        if bvp_cnt > 0:
+            text = text[: open_b + 1] + bvp_body_new + text[close_b:]
+            print("  [Hook 2f/8] Patched D3D11GraphicsEngine::BindViewportInformation -> constant native-4K HUD scaling!")
+        else:
+            errors.append("Anchor not found inside D3D11GraphicsEngine::BindViewportInformation")
+    else:
+        errors.append("Anchor not found: D3D11GraphicsEngine::BindViewportInformation")
 
     # Hook 3: D3D11GraphicsEngine::OnStartWorldRendering -> OnBeginFrame + preserve real 3D Depth before UI clear!
     start_span = extract_function_span(text, r"D3D11GraphicsEngine::OnStartWorldRendering\s*\([^)]*\)")

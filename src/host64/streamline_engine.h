@@ -173,6 +173,14 @@ private:
     uint32_t lastDlssAutoExp_   = 0;
     float    lastDlssSharpness_ = -1.0f;
 
+    // Cached optimal DLSS resolution query to avoid redundant per-frame NGX calls
+    bool     optCacheValid_     = false;
+    uint32_t optCacheMode_      = 0;
+    uint32_t optCacheOutW_      = 0;
+    uint32_t optCacheOutH_      = 0;
+    uint32_t optCacheRenderW_   = 0;
+    uint32_t optCacheRenderH_   = 0;
+
     // DLSS-G toggle & MFG multiplier flush state machine (matches RDR2-DLSS-FG)
     bool     wasDlssgActive_             = false;
     bool     dlssgAllowThisFrame_        = false;

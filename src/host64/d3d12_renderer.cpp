@@ -135,9 +135,14 @@ void D3D12Renderer::Shutdown() {
     }
     sharedFence_.Reset();
 
-    dlssOutputColor_.Reset();
+    for (auto& tex : dlssOutputColor_) {
+        tex.Reset();
+    }
     hudlessHdrTex_.Reset();
     finalCompositeTex_.Reset();
+    timestampReadback_.Reset();
+    timestampHeap_.Reset();
+    timestampSlotValid_.fill(false);
     swapChain_.Reset();
     srvUavHeap_.Reset();
     cmdList_.Reset();
@@ -254,6 +259,30 @@ bool D3D12Renderer::CreateDeviceForLuid(LUID targetLuid) {
         return false;
     }
     srvUavDescriptorSize_ = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+
+    // Lightweight D3D12 GPU timestamp query heap for [Perf] diagnostics
+    commandQueue_->GetTimestampFrequency(&gpuTimestampFreq_);
+    D3D12_QUERY_HEAP_DESC qhDesc{};
+    qhDesc.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
+    qhDesc.Count = kSwapBufferCount * kTimestampsPerFrame;
+    if (SUCCEEDED(device_->CreateQueryHeap(&qhDesc, IID_PPV_ARGS(&timestampHeap_)))) {
+        D3D12_HEAP_PROPERTIES rbHeap{};
+        rbHeap.Type = D3D12_HEAP_TYPE_READBACK;
+        D3D12_RESOURCE_DESC rbDesc{};
+        rbDesc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        rbDesc.Width = static_cast<UINT64>(kSwapBufferCount * kTimestampsPerFrame) * sizeof(uint64_t);
+        rbDesc.Height = 1;
+        rbDesc.DepthOrArraySize = 1;
+        rbDesc.MipLevels = 1;
+        rbDesc.SampleDesc.Count = 1;
+        rbDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        if (FAILED(device_->CreateCommittedResource(
+                &rbHeap, D3D12_HEAP_FLAG_NONE, &rbDesc,
+                D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&timestampReadback_)))) {
+            timestampHeap_.Reset();
+        }
+    }
+    timestampSlotValid_.fill(false);
 
     if (!hdrPipeline_.Initialize(device_.Get())) {
         return false;
@@ -492,7 +521,9 @@ void D3D12Renderer::ApplyHdrMetadata(const ipc::HdrConfigBlock& rawCfg) {
 }
 
 bool D3D12Renderer::CreateInternalBuffers(uint32_t outputWidth, uint32_t outputHeight, DXGI_FORMAT swapFormat) {
-    dlssOutputColor_.Reset();
+    for (auto& tex : dlssOutputColor_) {
+        tex.Reset();
+    }
     hudlessHdrTex_.Reset();
     finalCompositeTex_.Reset();
 
@@ -519,8 +550,13 @@ bool D3D12Renderer::CreateInternalBuffers(uint32_t outputWidth, uint32_t outputH
             IID_PPV_ARGS(&outTex)));
     };
 
-    if (!createTex(DXGI_FORMAT_R16G16B16A16_FLOAT, dlssOutputColor_) ||
-        !createTex(swapFormat, hudlessHdrTex_) ||
+    for (uint32_t i = 0; i < kSwapBufferCount; ++i) {
+        if (!createTex(DXGI_FORMAT_R16G16B16A16_FLOAT, dlssOutputColor_[i])) {
+            G2_LOG_ERROR("Failed to create triple-buffered DLSS output texture (%ux%u)", outputWidth, outputHeight);
+            return false;
+        }
+    }
+    if (!createTex(swapFormat, hudlessHdrTex_) ||
         !createTex(swapFormat, finalCompositeTex_)) {
         G2_LOG_ERROR("Failed to create internal D3D12 HDR/DLSS buffers (%ux%u)", outputWidth, outputHeight);
         return false;
@@ -598,7 +634,7 @@ void D3D12Renderer::RebuildDescriptorsForSlot(uint32_t bbIdx, uint32_t slotIdx, 
     cpu.ptr += static_cast<SIZE_T>(bbIdx % kSwapBufferCount) * 4ull * srvUavDescriptorSize_;
 
     // Descriptor 0 (t0): Scene linear FP16 color (DLSS output or native shared color)
-    ID3D12Resource* sceneSrc = useDlssOutput ? dlssOutputColor_.Get() : slot.colorTex.Get();
+    ID3D12Resource* sceneSrc = useDlssOutput ? dlssOutputColor_[bbIdx % kSwapBufferCount].Get() : slot.colorTex.Get();
     D3D12_SHADER_RESOURCE_VIEW_DESC sceneSrv{};
     sceneSrv.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
     sceneSrv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
@@ -765,16 +801,48 @@ bool D3D12Renderer::RenderAndPresent(
         commandQueue_->Wait(sharedFence_.Get(), frameFenceValue);
     }
 
+    const auto hostCpuStart = std::chrono::steady_clock::now();
     const uint32_t bbIdx = swapChain_->GetCurrentBackBufferIndex();
     if (internalFence_->GetCompletedValue() < frameFenceValues_[bbIdx]) {
         internalFence_->SetEventOnCompletion(frameFenceValues_[bbIdx], internalFenceEvent_);
         WaitForSingleObject(internalFenceEvent_, 1000);
     }
 
+    // Read back completed GPU timestamps for this backbuffer slot (zero stall: fence already completed!)
+    if (timestampHeap_ && timestampReadback_ && gpuTimestampFreq_ > 0 && timestampSlotValid_[bbIdx]) {
+        const size_t baseIdx = static_cast<size_t>(bbIdx) * kTimestampsPerFrame;
+        D3D12_RANGE readRange{ baseIdx * sizeof(uint64_t), (baseIdx + kTimestampsPerFrame) * sizeof(uint64_t) };
+        uint64_t* mapped = nullptr;
+        if (SUCCEEDED(timestampReadback_->Map(0, &readRange, reinterpret_cast<void**>(&mapped))) && mapped) {
+            const uint64_t t0 = mapped[baseIdx + 0];
+            const uint64_t t1 = mapped[baseIdx + 1];
+            const uint64_t t2 = mapped[baseIdx + 2];
+            const uint64_t t3 = mapped[baseIdx + 3];
+            D3D12_RANGE emptyWrite{ 0, 0 };
+            timestampReadback_->Unmap(0, &emptyWrite);
+
+            const double tickToMs = 1000.0 / static_cast<double>(gpuTimestampFreq_);
+            if (t3 >= t0 && t1 >= t0 && t2 >= t1 && t3 >= t2) {
+                const float dlssMs  = static_cast<float>((t1 - t0) * tickToMs);
+                const float hdrMs   = static_cast<float>((t2 - t1) * tickToMs);
+                const float totalMs = static_cast<float>((t3 - t0) * tickToMs);
+                smoothedDlssGpuMs_  = (smoothedDlssGpuMs_  <= 0.0f) ? dlssMs  : (smoothedDlssGpuMs_  * 0.85f + dlssMs  * 0.15f);
+                smoothedHdrGpuMs_   = (smoothedHdrGpuMs_   <= 0.0f) ? hdrMs   : (smoothedHdrGpuMs_   * 0.85f + hdrMs   * 0.15f);
+                smoothedTotalGpuMs_ = (smoothedTotalGpuMs_ <= 0.0f) ? totalMs : (smoothedTotalGpuMs_ * 0.85f + totalMs * 0.15f);
+            }
+        }
+    }
+
     cmdAllocators_[bbIdx]->Reset();
     cmdList_->Reset(cmdAllocators_[bbIdx].Get(), nullptr);
 
+    const UINT tsBase = bbIdx * kTimestampsPerFrame;
+    if (timestampHeap_) {
+        cmdList_->EndQuery(timestampHeap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, tsBase + 0);
+    }
+
     auto& slot = importedSlots_[ringSlot % ipc::kRingBufferCount];
+    ID3D12Resource* curDlssOut = dlssOutputColor_[bbIdx % kSwapBufferCount].Get();
     Microsoft::WRL::ComPtr<ID3D12Resource> backbuffer;
     if (FAILED(swapChain_->GetBuffer(bbIdx, IID_PPV_ARGS(&backbuffer)))) {
         cmdList_->Close();
@@ -801,21 +869,24 @@ bool D3D12Renderer::RenderAndPresent(
     // 2. Evaluate DLSS Super Resolution (renderW x renderH -> outputW x outputH linear FP16)
     bool usedDlssOutput = false;
     if (static_cast<ipc::DlssMode>(settings.dlssMode) != ipc::DlssMode::Off && streamline_.Caps().dlssSupported) {
-        auto bOutUav = TransitionBarrier(dlssOutputColor_.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        auto bOutUav = TransitionBarrier(curDlssOut, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         cmdList_->ResourceBarrier(1, &bOutUav);
 
         usedDlssOutput = streamline_.EvaluateDlssSuperResolution(
             cmdList_.Get(),
             settings,
             slot.colorTex.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-            dlssOutputColor_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+            curDlssOut,          D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
             slot.depthTex.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
             slot.mvecTex.Get(),  D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
             renderWidth_, renderHeight_,
             outputWidth_, outputHeight_);
 
-        auto bOutSrv = TransitionBarrier(dlssOutputColor_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        auto bOutSrv = TransitionBarrier(curDlssOut, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         cmdList_->ResourceBarrier(1, &bOutSrv);
+    }
+    if (timestampHeap_) {
+        cmdList_->EndQuery(timestampHeap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, tsBase + 1);
     }
 
     // 3. Native HDR Mastering & UI Compositing Compute Shader (scRGB FP16 / HDR10 PQ / SDR)
@@ -863,6 +934,9 @@ bool D3D12Renderer::RenderAndPresent(
 
     auto bbPresent = TransitionBarrier(backbuffer.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PRESENT);
     cmdList_->ResourceBarrier(1, &bbPresent);
+    if (timestampHeap_) {
+        cmdList_->EndQuery(timestampHeap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, tsBase + 2);
+    }
 
     // 5. Tag HUD-less HDR, UI, Depth, Motion Vectors for DLSS Frame Generation (sl.dlss_g)
     streamline_.PrepareFrameGeneration(
@@ -888,9 +962,21 @@ bool D3D12Renderer::RenderAndPresent(
         TransitionBarrier(finalCompositeTex_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE,               D3D12_RESOURCE_STATE_COMMON),
     };
     if (usedDlssOutput) {
-        postBarriers.push_back(TransitionBarrier(dlssOutputColor_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON));
+        postBarriers.push_back(TransitionBarrier(curDlssOut, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON));
     }
     cmdList_->ResourceBarrier(static_cast<UINT>(postBarriers.size()), postBarriers.data());
+
+    if (timestampHeap_ && timestampReadback_) {
+        cmdList_->EndQuery(timestampHeap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, tsBase + 3);
+        cmdList_->ResolveQueryData(
+            timestampHeap_.Get(),
+            D3D12_QUERY_TYPE_TIMESTAMP,
+            tsBase,
+            kTimestampsPerFrame,
+            timestampReadback_.Get(),
+            static_cast<UINT64>(tsBase) * sizeof(uint64_t));
+        timestampSlotValid_[bbIdx] = true;
+    }
 
     cmdList_->Close();
 
@@ -943,7 +1029,11 @@ bool D3D12Renderer::RenderAndPresent(
             outTelemetry.activeHdrMode);
     }
 
-    // Log settled FPS once after each DLSS/FG mode change for clean perf diagnostics
+    const auto hostCpuEnd = std::chrono::steady_clock::now();
+    const float hostCpuMs = static_cast<float>(std::chrono::duration<double, std::milli>(hostCpuEnd - hostCpuStart).count());
+    smoothedHostCpuMs_ = (smoothedHostCpuMs_ <= 0.0f) ? hostCpuMs : (smoothedHostCpuMs_ * 0.85f + hostCpuMs * 0.15f);
+
+    // Log settled FPS + exact GPU/CPU stage timing once after each DLSS/FG mode change
     static uint32_t s_lastPerfKey = 0xFFFFFFFFu;
     static uint32_t s_perfCountdown = 0;
     const uint32_t perfKey = (settings.dlssMode & 0xFu) | ((settings.frameGenMode & 0xFu) << 4) | ((renderWidth_ & 0xFFFFu) << 8);
@@ -951,10 +1041,11 @@ bool D3D12Renderer::RenderAndPresent(
         s_lastPerfKey = perfKey;
         s_perfCountdown = 90;
     } else if (s_perfCountdown > 0 && --s_perfCountdown == 0) {
-        G2_LOG_INFO("[Perf] DLSS=%u (%ux%u -> %ux%u) FG=%u(%ux) -> Native=%.1f FPS, Presented=%.1f FPS, PCL=%.1f ms",
+        G2_LOG_INFO("[Perf] DLSS=%u(M) (%ux%u -> %ux%u) FG=%u(%ux) -> Native=%.1f FPS, Presented=%.1f FPS, PCL=%.1f ms | DLSS_GPU=%.2fms HDR_GPU=%.2fms HostGPU=%.2fms HostCPU=%.2fms",
             settings.dlssMode, renderWidth_, renderHeight_, outputWidth_, outputHeight_,
             outTelemetry.dlssgActive, outTelemetry.dlssgActiveMultiplier,
-            outTelemetry.nativeFps, outTelemetry.presentedFps, outTelemetry.pcLatencyMs);
+            outTelemetry.nativeFps, outTelemetry.presentedFps, outTelemetry.pcLatencyMs,
+            smoothedDlssGpuMs_, smoothedHdrGpuMs_, smoothedTotalGpuMs_, smoothedHostCpuMs_);
     }
 
     return true;

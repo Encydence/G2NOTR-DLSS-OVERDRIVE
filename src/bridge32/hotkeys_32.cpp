@@ -27,26 +27,15 @@ bool HotkeyController::Poll(HWND gameHwnd, uint32_t maxFgMultiplier, float edidM
     const auto& hk = cfg.hotkeys;
 
     bool changed = false;
-    const bool shiftHeld = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
     const bool ctrlHeld  = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
     const bool altHeld   = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
 
-    // F5: Cycle DLSS Super Resolution mode; Shift+F5: Toggle DLSS Preset K (Transformer) <-> Preset E (CNN)
+    // F5: Cycle DLSS Super Resolution mode (Off -> DLAA -> Quality -> Balanced -> Performance -> Ultra Perf)
     if (IsKeyPressedEdge(static_cast<int>(hk.cycleDlssMode), 0)) {
-        if (shiftHeld) {
-            const bool isTransformer = (s.dlssPreset == static_cast<uint32_t>(ipc::DlssPreset::PresetK) ||
-                                        s.dlssPreset == static_cast<uint32_t>(ipc::DlssPreset::PresetJ));
-            s.dlssPreset = isTransformer
-                ? static_cast<uint32_t>(ipc::DlssPreset::PresetE)
-                : static_cast<uint32_t>(ipc::DlssPreset::PresetK);
-            outToast = isTransformer ? "DLSS CNN (E)" : "DLSS TF (K)";
-            G2_LOG_INFO("[Hotkey] DLSS Preset -> %s", ConfigManager::DlssPresetToString(static_cast<ipc::DlssPreset>(s.dlssPreset)));
-        } else {
-            s.dlssMode = (s.dlssMode + 1u) % static_cast<uint32_t>(ipc::DlssMode::Count);
-            const char* name = ConfigManager::DlssModeToString(static_cast<ipc::DlssMode>(s.dlssMode));
-            outToast = std::string("DLSS ") + name;
-            G2_LOG_INFO("[Hotkey] DLSS Mode -> %s", name);
-        }
+        s.dlssMode = (s.dlssMode + 1u) % static_cast<uint32_t>(ipc::DlssMode::Count);
+        const char* name = ConfigManager::DlssModeToString(static_cast<ipc::DlssMode>(s.dlssMode));
+        outToast = std::string("DLSS ") + name;
+        G2_LOG_INFO("[Hotkey] DLSS Mode -> %s", name);
         changed = true;
     }
 

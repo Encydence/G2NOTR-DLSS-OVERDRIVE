@@ -185,6 +185,7 @@ bool StreamlineEngine::LoadAndInit(const std::wstring& hostDir, const std::wstri
 
 void StreamlineEngine::Shutdown() {
     dlssOptionsValid_ = false;
+    optCacheValid_ = false;
     wasDlssgActive_ = false;
     lastAppliedNumGenFrames_ = 0;
     dlssgFlushFrames_ = 0;
@@ -300,6 +301,14 @@ bool StreamlineEngine::QueryOptimalDlssResolution(
         return true;
     }
 
+    const uint32_t modeU32 = static_cast<uint32_t>(mode);
+    if (optCacheValid_ && optCacheMode_ == modeU32 &&
+        optCacheOutW_ == outputWidth && optCacheOutH_ == outputHeight) {
+        outRenderWidth = optCacheRenderW_;
+        outRenderHeight = optCacheRenderH_;
+        return true;
+    }
+
     if (caps_.dlssSupported && fnDLSSGetOptimalSettings_) {
         sl::DLSSOptions opt{};
         opt.mode = ToSlDlssMode(mode);
@@ -311,11 +320,23 @@ bool StreamlineEngine::QueryOptimalDlssResolution(
             optimal.optimalRenderWidth >= 64 && optimal.optimalRenderHeight >= 64) {
             outRenderWidth = optimal.optimalRenderWidth;
             outRenderHeight = optimal.optimalRenderHeight;
+            optCacheValid_ = true;
+            optCacheMode_ = modeU32;
+            optCacheOutW_ = outputWidth;
+            optCacheOutH_ = outputHeight;
+            optCacheRenderW_ = outRenderWidth;
+            optCacheRenderH_ = outRenderHeight;
             return true;
         }
     }
 
     math::ComputeDefaultDlssRenderSize(mode, outputWidth, outputHeight, outRenderWidth, outRenderHeight);
+    optCacheValid_ = true;
+    optCacheMode_ = modeU32;
+    optCacheOutW_ = outputWidth;
+    optCacheOutH_ = outputHeight;
+    optCacheRenderW_ = outRenderWidth;
+    optCacheRenderH_ = outRenderHeight;
     return true;
 }
 
@@ -483,7 +504,9 @@ bool StreamlineEngine::EvaluateDlssSuperResolution(
         return false;
     }
 
-    const sl::DLSSPreset preset = ToSlDlssPreset(static_cast<ipc::DlssPreset>(settings.dlssPreset));
+    // Exclusively use DLSS 4.5 Transformer Preset M across all modes
+    const sl::DLSSPreset preset = ToSlDlssPreset(ipc::DlssPreset::PresetM);
+    const uint32_t effectivePresetU32 = static_cast<uint32_t>(preset);
 
     // Match sl::DLSSMode strictly to the actual incoming renderWidth/outputWidth ratio so
     // native frames use eDLAA and single transition frames before GD3D11 OnResize finishes
@@ -510,7 +533,7 @@ bool StreamlineEngine::EvaluateDlssSuperResolution(
     const bool optionsChanged =
         !dlssOptionsValid_ ||
         lastDlssMode_ != modeKey ||
-        lastDlssPreset_ != settings.dlssPreset ||
+        lastDlssPreset_ != effectivePresetU32 ||
         lastDlssOutW_ != outputWidth ||
         lastDlssOutH_ != outputHeight ||
         lastDlssAutoExp_ != settings.dlssAutoExposure ||
@@ -545,7 +568,7 @@ bool StreamlineEngine::EvaluateDlssSuperResolution(
 
         dlssOptionsValid_  = true;
         lastDlssMode_      = modeKey;
-        lastDlssPreset_    = settings.dlssPreset;
+        lastDlssPreset_    = effectivePresetU32;
         lastDlssOutW_      = outputWidth;
         lastDlssOutH_      = outputHeight;
         lastDlssAutoExp_   = settings.dlssAutoExposure;
@@ -560,13 +583,14 @@ bool StreamlineEngine::EvaluateDlssSuperResolution(
     sl::Resource resDepth    = MakeD3D12TexResource(depthTex,    depthState,       renderWidth, renderHeight, DXGI_FORMAT_R32_FLOAT);
     sl::Resource resMVec     = MakeD3D12TexResource(mvecTex,     mvecState,        renderWidth, renderHeight, DXGI_FORMAT_R16G16_FLOAT);
 
-    // Use eValidUntilEvaluate (NOT eOnlyValidNow!) for ScalingInput/Output so Streamline
-    // reads/writes our textures directly in-place instead of cloning 4K FP16 textures every frame!
+    // Use eValidUntilEvaluate for all 4 DLSS SR inputs so Streamline reads/writes our textures
+    // directly in-place with zero per-frame cloning (PrepareFrameGeneration tags Depth/MVec as
+    // eValidUntilPresent right after whenever FG is actually active!).
     sl::ResourceTag tags[4] = {
         sl::ResourceTag(&resInColor,  sl::kBufferTypeScalingInputColor,  sl::ResourceLifecycle::eValidUntilEvaluate, &renderExt),
         sl::ResourceTag(&resOutColor, sl::kBufferTypeScalingOutputColor, sl::ResourceLifecycle::eValidUntilEvaluate, &outputExt),
-        sl::ResourceTag(&resDepth,    sl::kBufferTypeDepth,              sl::ResourceLifecycle::eValidUntilPresent,  &renderExt),
-        sl::ResourceTag(&resMVec,     sl::kBufferTypeMotionVectors,      sl::ResourceLifecycle::eValidUntilPresent,  &renderExt),
+        sl::ResourceTag(&resDepth,    sl::kBufferTypeDepth,              sl::ResourceLifecycle::eValidUntilEvaluate, &renderExt),
+        sl::ResourceTag(&resMVec,     sl::kBufferTypeMotionVectors,      sl::ResourceLifecycle::eValidUntilEvaluate, &renderExt),
     };
 
     if (fnSetTagForFrame_(*frameToken_, viewport_, tags, 4, cmdList) != sl::Result::eOk) {

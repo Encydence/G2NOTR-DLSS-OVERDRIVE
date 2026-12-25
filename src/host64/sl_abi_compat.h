@@ -311,6 +311,8 @@ enum class DLSSPreset : uint32_t {
     ePresetI = 9,
     ePresetJ = 10,
     ePresetK = 11,
+    ePresetL = 12,
+    ePresetM = 13,
 };
 
 struct DLSSOptions : public BaseStructure {

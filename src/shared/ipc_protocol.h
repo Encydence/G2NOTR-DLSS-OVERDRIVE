@@ -35,7 +35,9 @@ enum class DlssPreset : uint32_t {
     PresetD = 4,
     PresetE = 5,
     PresetJ = 10, // Transformer model (DLSS 4)
-    PresetK = 11, // Transformer model latest (DLSS 4)
+    PresetK = 11, // Transformer model (DLSS 4)
+    PresetL = 12, // 2nd-gen Transformer model (DLSS 4.5 Ultra Performance)
+    PresetM = 13, // 2nd-gen Transformer model (DLSS 4.5)
 };
 
 enum class FrameGenMode : uint32_t {
@@ -112,7 +114,7 @@ struct alignas(8) HdrConfigBlock {
 
 struct alignas(8) ModSettingsBlock {
     uint32_t dlssMode            = static_cast<uint32_t>(DlssMode::Quality);
-    uint32_t dlssPreset          = static_cast<uint32_t>(DlssPreset::PresetK);
+    uint32_t dlssPreset          = static_cast<uint32_t>(DlssPreset::PresetM);
     float    dlssSharpness       = 0.0f;   // Optional RCAS / DLSS sharpness [0..1]
     uint32_t dlssAutoExposure    = 1;
 

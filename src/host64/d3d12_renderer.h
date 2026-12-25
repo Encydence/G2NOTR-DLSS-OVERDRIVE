@@ -96,10 +96,21 @@ private:
     Microsoft::WRL::ComPtr<ID3D12Fence> sharedFence_;
     uint32_t importedGeneration_ = 0;
 
-    // Native D3D12 intermediate buffers
-    Microsoft::WRL::ComPtr<ID3D12Resource> dlssOutputColor_;   // R16G16B16A16_FLOAT (outputW x outputH)
+    // Native D3D12 intermediate buffers (triple-buffered DLSS output prevents cross-frame GPU stalls)
+    std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, kSwapBufferCount> dlssOutputColor_{}; // R16G16B16A16_FLOAT
     Microsoft::WRL::ComPtr<ID3D12Resource> hudlessHdrTex_;     // SwapChain format   (outputW x outputH)
     Microsoft::WRL::ComPtr<ID3D12Resource> finalCompositeTex_; // SwapChain format   (outputW x outputH)
+
+    // Lightweight GPU timestamp profiling (4 queries per backbuffer: Start, PostDLSS, PostHDR, End)
+    static constexpr uint32_t kTimestampsPerFrame = 4;
+    Microsoft::WRL::ComPtr<ID3D12QueryHeap> timestampHeap_;
+    Microsoft::WRL::ComPtr<ID3D12Resource> timestampReadback_;
+    uint64_t gpuTimestampFreq_ = 0;
+    std::array<bool, kSwapBufferCount> timestampSlotValid_{};
+    float smoothedDlssGpuMs_  = 0.0f;
+    float smoothedHdrGpuMs_   = 0.0f;
+    float smoothedTotalGpuMs_ = 0.0f;
+    float smoothedHostCpuMs_  = 0.0f;
 
     HWND gameHwnd_ = nullptr;
     HWND presentHwnd_ = nullptr;

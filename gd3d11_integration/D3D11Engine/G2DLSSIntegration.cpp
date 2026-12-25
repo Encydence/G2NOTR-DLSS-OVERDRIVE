@@ -1,6 +1,7 @@
 #include "G2DLSSIntegration.h"
 #include "g2_dlss_api.h"
 
+#include <cmath>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -222,9 +223,24 @@ bool G2DLSSIntegration::IsActive() const {
 }
 
 DirectX::XMFLOAT4X4 G2DLSSIntegration::GetJitteredProjection(const DirectX::XMFLOAT4X4& unjitteredProj) const {
+    // Fast inline path: called thousands of times per frame in SetupVS_ExConstantBuffer / UpdateTransformsCB.
+    // Avoids cross-DLL mutex locks and WaitForSingleObject kernel syscalls inside GD3D11's hot draw loop!
+    if ((jitterX_ == 0.0f && jitterY_ == 0.0f) || renderWidth_ == 0 || renderHeight_ == 0) {
+        return unjitteredProj;
+    }
     DirectX::XMFLOAT4X4 result = unjitteredProj;
-    if (fnJitter_ && IsActive() && renderWidth_ > 0 && renderHeight_ > 0) {
-        fnJitter_(reinterpret_cast<float*>(&result), renderWidth_, renderHeight_);
+    const float jx = (2.0f * jitterX_) / static_cast<float>(renderWidth_);
+    const float jy = (-2.0f * jitterY_) / static_cast<float>(renderHeight_);
+    const bool isColumnMajor =
+        (std::fabs(result._44) < 1e-4f) &&
+        (std::fabs(std::fabs(result._43) - 1.0f) < 1e-3f) &&
+        (std::fabs(result._34) > 1e-4f);
+    if (isColumnMajor) {
+        result._13 += jx;
+        result._23 += jy;
+    } else {
+        result._31 += jx;
+        result._32 += jy;
     }
     return result;
 }
