@@ -205,7 +205,13 @@ def patch_graphics_engine(gd3d11_root: Path) -> list[str]:
         'static int g2OverdriveDisplayH = 0;\n'
         'static uint32_t g2OverdriveLastAppliedRenderW = 0;\n'
         'static uint32_t g2OverdriveLastAppliedRenderH = 0;\n'
-        'static bool g2OverdriveApplyingDlssScale = false;',
+        'static bool g2OverdriveApplyingDlssScale = false;\n'
+        'static bool g2OverdriveInOnResize = false;\n'
+        'struct G2OverdriveScopeFlag {\n'
+        '    bool& flag;\n'
+        '    explicit G2OverdriveScopeFlag( bool& f ) : flag( f ) { flag = true; }\n'
+        '    ~G2OverdriveScopeFlag() { flag = false; }\n'
+        '};',
     )
 
     # Hook 2: D3D11GraphicsEngine::OnResize -> Capture true display output size, initialize Bridge,
@@ -217,10 +223,15 @@ def patch_graphics_engine(gd3d11_root: Path) -> list[str]:
         body = text[open_b + 1 : close_b]
         param_name = m_resize_sig.group(1) if m_resize_sig else None
 
-        capture_snippet = ""
+        capture_snippet = (
+            "\n    if ( g2OverdriveInOnResize ) {\n"
+            "        return XR_SUCCESS;\n"
+            "    }\n"
+            "    G2OverdriveScopeFlag g2ResizeGuard( g2OverdriveInOnResize );\n"
+        )
         if param_name:
-            capture_snippet = (
-                f"\n    if ( !g2OverdriveApplyingDlssScale && {param_name}.x >= 64 && {param_name}.y >= 64 ) {{\n"
+            capture_snippet += (
+                f"    if ( !g2OverdriveApplyingDlssScale && {param_name}.x >= 64 && {param_name}.y >= 64 ) {{\n"
                 f"        g2OverdriveDisplayW = {param_name}.x;\n"
                 f"        g2OverdriveDisplayH = {param_name}.y;\n"
                 f"    }}\n"
@@ -228,8 +239,9 @@ def patch_graphics_engine(gd3d11_root: Path) -> list[str]:
 
         scale_snippet = (
             "\n    // --- G2NOTR-DLSS-OVERDRIVE: Keep bbres at True Display Size (4K) & Scale Resolution for DLSS SR ---\n"
-            "    // Executed right BEFORE zCView::SetWindowMode so ZenGin camera, 2D HUD, GBuffer, Depth, HBAO+,\n"
-            "    // HDR, and SMAA all render natively at the exact DLSS internal render resolution without cropping!\n"
+            "    // zCView::SetWindowMode stays at bbres (native 4K) so Gothic2 never triggers a re-entrant Vid_SetMode\n"
+            "    // or rejects non-standard DLSS resolutions (e.g. 2227x1253), while zCView::SetVirtualMode + GBuffer +\n"
+            "    // Depth + HBAO+ + HDR + SMAA all render natively at the exact DLSS internal resolution without cropping!\n"
             "    {\n"
             "        uint32_t g2OutW = static_cast<uint32_t>(g2OverdriveDisplayW >= 64 ? g2OverdriveDisplayW : bbres.x);\n"
             "        uint32_t g2OutH = static_cast<uint32_t>(g2OverdriveDisplayH >= 64 ? g2OverdriveDisplayH : bbres.y);\n"
@@ -263,22 +275,106 @@ def patch_graphics_engine(gd3d11_root: Path) -> list[str]:
             "    }\n"
         )
 
+        # CRITICAL: Keep zCView::SetWindowMode at native bbres (3840x2160) so ZenGin's Vid_SetMode
+        # NEVER re-enters OnBeginFrame() before WorldShadowmap1 exists and NEVER rejects Balanced (2227x1253)!
+        # zCView::SetVirtualMode immediately below still uses scaled Resolution (just like stock GothicUIScale).
+        body_winmode_fixed, winmode_count = re.subn(
+            r"zCView::SetWindowMode\s*\(\s*Resolution\.x\s*,\s*Resolution\.y\s*,",
+            "zCView::SetWindowMode(\n        bbres.x,\n        bbres.y,",
+            body,
+            count=1,
+        )
+        if winmode_count > 0:
+            body = body_winmode_fixed
+            print("  [Hook 2a/7] Patched zCView::SetWindowMode -> native bbres (prevents startup Vid_SetMode crash)")
+        else:
+            errors.append("Anchor not found: zCView::SetWindowMode(Resolution.x, Resolution.y, ...)")
+
         # Inject right AFTER `INT2 bbres = GetBackbufferResolution();` and BEFORE `zCView::SetWindowMode(`!
         bbres_anchor = re.search(r"([ \t]*INT2\s+bbres\s*=\s*GetBackbufferResolution\s*\(\s*\)\s*;)", body)
         if bbres_anchor:
             new_body = capture_snippet + body[: bbres_anchor.end()] + scale_snippet + body[bbres_anchor.end() :]
             text = text[: open_b + 1] + new_body + text[close_b:]
-            print("  [Hook 2/5] Patched D3D11GraphicsEngine::OnResize -> Pre-SetWindowMode True DLSS Resolution Scaling")
+            print("  [Hook 2b/7] Patched D3D11GraphicsEngine::OnResize -> Pre-SetVirtualMode True DLSS Resolution Scaling")
         else:
             dsb_anchor = re.search(r"([ \t]*//[ \t]*Recreate DepthStencilBuffer)", body)
             if dsb_anchor:
                 new_body = capture_snippet + body[: dsb_anchor.start()] + scale_snippet + body[dsb_anchor.start() :]
                 text = text[: open_b + 1] + new_body + text[close_b:]
-                print("  [Hook 2/5] Patched D3D11GraphicsEngine::OnResize (DepthStencilBuffer fallback)")
+                print("  [Hook 2b/7] Patched D3D11GraphicsEngine::OnResize (DepthStencilBuffer fallback)")
             else:
                 errors.append("Anchor not found inside D3D11GraphicsEngine::OnResize")
     else:
-        print("  [Hook 2/5] Note: D3D11GraphicsEngine::OnResize not found; lazy init in Present() will handle initialization.")
+        print("  [Hook 2/7] Note: D3D11GraphicsEngine::OnResize not found; lazy init in Present() will handle initialization.")
+
+    # Hook 2c: D3D11GraphicsEngine::OnBeginFrame -> Re-entrancy / null-buffer guard + bind Resolution viewport for HDRBackBuffer
+    begin_span = extract_function_span(text, r"D3D11GraphicsEngine::OnBeginFrame\s*\([^)]*\)")
+    if begin_span:
+        open_b, close_b = begin_span
+        b_body = text[open_b + 1 : close_b]
+        guard_snippet = (
+            "\n    // --- G2NOTR-DLSS-OVERDRIVE: Guard against re-entrant BeginScene() during OnResize/Vid_SetMode ---\n"
+            "    if ( g2OverdriveInOnResize || !SwapChain.Get() || !WorldShadowmap1 || !HDRBackBuffer || !DepthStencilBuffer ) {\n"
+            "        return XR_SUCCESS;\n"
+            "    }\n"
+        )
+        # Ensure HDRBackBuffer viewport matches scaled Resolution on Main Menu / Loading Screen frames
+        hdr_rtv_match = re.search(
+            r"([ \t]*GetContext\s*\(\s*\)\s*->\s*OMSetRenderTargets\s*\(\s*1\s*,\s*HDRBackBuffer->GetRenderTargetView\s*\(\s*\)\.GetAddressOf\s*\(\s*\)\s*,\s*nullptr\s*\)\s*;)",
+            b_body,
+        )
+        if hdr_rtv_match:
+            vp_snippet = (
+                "\n    {\n"
+                "        D3D11_VIEWPORT g2HdrVp{};\n"
+                "        g2HdrVp.TopLeftX = 0.0f;\n"
+                "        g2HdrVp.TopLeftY = 0.0f;\n"
+                "        g2HdrVp.Width = static_cast<float>(Resolution.x);\n"
+                "        g2HdrVp.Height = static_cast<float>(Resolution.y);\n"
+                "        g2HdrVp.MinDepth = 0.0f;\n"
+                "        g2HdrVp.MaxDepth = 1.0f;\n"
+                "        GetContext()->RSSetViewports( 1, &g2HdrVp );\n"
+                "    }\n"
+            )
+            b_body = guard_snippet + b_body[: hdr_rtv_match.end()] + vp_snippet + b_body[hdr_rtv_match.end() :]
+        else:
+            b_body = guard_snippet + b_body
+        text = text[: open_b + 1] + b_body + text[close_b:]
+        print("  [Hook 2c/7] Patched D3D11GraphicsEngine::OnBeginFrame -> re-entrancy guard + HDRBackBuffer viewport")
+    else:
+        errors.append("Anchor not found: D3D11GraphicsEngine::OnBeginFrame")
+
+    # Hook 2d: D3D11GraphicsEngine::SetViewport -> Scale native-display D3D7 viewports to DLSS Resolution
+    # (Shadowmaps call Context->RSSetViewports directly and NEVER enter SetViewport, so shadows stay untouched!)
+    setvp_span = extract_function_span(text, r"D3D11GraphicsEngine::SetViewport\s*\([^)]*\)")
+    if setvp_span:
+        open_b, close_b = setvp_span
+        vp_body = text[open_b + 1 : close_b]
+        rsset_match = re.search(r"([ \t]*GetContext\s*\(\s*\)\s*->\s*RSSetViewports\s*\(\s*1\s*,\s*&viewport\s*\)\s*;)", vp_body)
+        if rsset_match:
+            vp_scale_snippet = (
+                "\n    // --- G2NOTR-DLSS-OVERDRIVE: Scale native-display D3D7 viewports into DLSS render Resolution ---\n"
+                "    if ( g2OverdriveDisplayW >= 64 && g2OverdriveDisplayH >= 64 &&\n"
+                "         Resolution.x >= 64 && Resolution.y >= 64 &&\n"
+                "         (Resolution.x != g2OverdriveDisplayW || Resolution.y != g2OverdriveDisplayH) ) {\n"
+                "        if ( viewport.TopLeftX + viewport.Width > static_cast<float>(Resolution.x) + 1.0f ||\n"
+                "             viewport.TopLeftY + viewport.Height > static_cast<float>(Resolution.y) + 1.0f ) {\n"
+                "            const float g2Sx = static_cast<float>(Resolution.x) / static_cast<float>(g2OverdriveDisplayW);\n"
+                "            const float g2Sy = static_cast<float>(Resolution.y) / static_cast<float>(g2OverdriveDisplayH);\n"
+                "            viewport.TopLeftX *= g2Sx;\n"
+                "            viewport.TopLeftY *= g2Sy;\n"
+                "            viewport.Width    *= g2Sx;\n"
+                "            viewport.Height   *= g2Sy;\n"
+                "        }\n"
+                "    }\n"
+            )
+            vp_body = vp_body[: rsset_match.start()] + vp_scale_snippet + vp_body[rsset_match.start() :]
+            text = text[: open_b + 1] + vp_body + text[close_b:]
+            print("  [Hook 2d/7] Patched D3D11GraphicsEngine::SetViewport -> safe D3D7 viewport scaling (shadows untouched)")
+        else:
+            errors.append("Anchor not found inside D3D11GraphicsEngine::SetViewport")
+    else:
+        errors.append("Anchor not found: D3D11GraphicsEngine::SetViewport")
 
     # Hook 3: D3D11GraphicsEngine::OnStartWorldRendering -> OnBeginFrame + preserve real 3D Depth before UI clear!
     start_span = extract_function_span(text, r"D3D11GraphicsEngine::OnStartWorldRendering\s*\([^)]*\)")
@@ -391,7 +487,7 @@ def patch_graphics_engine(gd3d11_root: Path) -> list[str]:
                 "            // At SwapChain->Present time, GD3D11 has already applied PS_PFX_HDR/Tonemap\n"
                 "            // (sRGB gamma curve) to Backbuffer/HDRBackBuffer. Converting extended sRGB->Linear\n"
                 "            // in CS_MotionVectors preserves dark dungeon shadows AND >1.0 HDR highlights.\n"
-                "            if ( worldRendered && HDRBackBuffer ) {\n"
+                "            if ( HDRBackBuffer ) {\n"
                 "                colorTex = g2ExtractTex2D( HDRBackBuffer->GetRenderTargetView().Get() );\n"
                 "            }\n"
                 "            if ( !colorTex ) {\n"
