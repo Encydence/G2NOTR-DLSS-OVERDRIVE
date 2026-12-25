@@ -165,6 +165,12 @@ bool G2DLSSIntegration::OnInitialize(
         return false;
     }
 
+    G2DLSS_Telemetry t{};
+    if (QueryTelemetry(t) && t.renderWidth >= 64 && t.renderHeight >= 64) {
+        renderWidth_ = t.renderWidth;
+        renderHeight_ = t.renderHeight;
+    }
+
     EnsureUIOverlayTarget(device, outputWidth, outputHeight);
     return true;
 }
@@ -190,6 +196,11 @@ void G2DLSSIntegration::OnResize(uint32_t outputWidth, uint32_t outputHeight) {
     }
     if (fnResize_) {
         fnResize_(outputWidth, outputHeight);
+        G2DLSS_Telemetry t{};
+        if (QueryTelemetry(t) && t.renderWidth >= 64 && t.renderHeight >= 64) {
+            renderWidth_ = t.renderWidth;
+            renderHeight_ = t.renderHeight;
+        }
     }
 }
 

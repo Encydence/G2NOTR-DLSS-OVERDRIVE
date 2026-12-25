@@ -36,7 +36,11 @@ public:
         ipc::TelemetryBlock& outTelemetry);
 
     // Called on HostCommand::BeginFrame
-    void BeginFrame(uint64_t frameIndex, const ipc::ModSettingsBlock& settings, bool gameFocused);
+    void BeginFrame(
+        uint64_t frameIndex,
+        const ipc::ModSettingsBlock& settings,
+        bool gameFocused,
+        ipc::TelemetryBlock& outTelemetry);
 
     // Called on HostCommand::SubmitFrame
     bool RenderAndPresent(

@@ -40,7 +40,17 @@ void CSMain(uint3 dtid : SV_DispatchThreadID)
     }
 
     int3 coord = int3(dtid.xy, 0);
-    float depth = g_SrcDepth.Load(coord);
+    uint depthW = g_Width, depthH = g_Height;
+    g_SrcDepth.GetDimensions(depthW, depthH);
+    int3 depthCoord = coord;
+    if (depthW != g_Width || depthH != g_Height)
+    {
+        uint2 mapped = uint2(
+            (dtid.x * depthW) / max(g_Width, 1u),
+            (dtid.y * depthH) / max(g_Height, 1u));
+        depthCoord = int3(min(mapped, uint2(max(depthW, 1u) - 1u, max(depthH, 1u) - 1u)), 0);
+    }
+    float depth = g_SrcDepth.Load(depthCoord);
     g_DstDepth[dtid.xy] = depth;
 
     if (g_CopyColorInShader != 0)

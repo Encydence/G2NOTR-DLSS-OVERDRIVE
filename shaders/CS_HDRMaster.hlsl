@@ -5,6 +5,9 @@
 //   - scRGB FP16 (Linear Rec.709, 1.0 = 80 nits)
 //   - HDR10 PQ   (Rec.2020 + SMPTE ST.2084 PQ EOTF^-1)
 //   - SDR        (sRGB G2.2 Rec.709 fallback)
+// Tone Mappers:
+//   - 0: ACES HDR    (AP1 filmic working space + peak-aware HDR shoulder)
+//   - 1: Neutral HDR (Hue-preserving BT.2446 / Khronos peak roll-off)
 // Outputs dual textures: HUD-less HDR (u0 for DLSS-FG) & Final Composite (u1)
 // ============================================================================
 
@@ -38,6 +41,17 @@ RWTexture2D<float4> g_OutHudless : register(u0);
 RWTexture2D<float4> g_OutFinal   : register(u1);
 
 static const float3 kRec709Luma = float3(0.2126, 0.7152, 0.0722);
+
+static const float3x3 kAcesInputMat = float3x3(
+    0.59719, 0.35458, 0.04823,
+    0.07600, 0.90834, 0.01566,
+    0.02840, 0.13383, 0.83777
+);
+static const float3x3 kAcesOutputMat = float3x3(
+     1.60475, -0.53108, -0.07367,
+    -0.10208,  1.10813, -0.00605,
+    -0.00327, -0.07276,  1.07602
+);
 
 float3 Rec709ToRec2020(float3 c)
 {
@@ -80,45 +94,48 @@ float3 LinearNitsToPQ(float3 nits)
     return pow(saturate(num / den), m2);
 }
 
-float3 AutoHdrExpand(float3 linearRgb, float maxRatio)
+float3 ExpandToHdrRange(float3 linearRgb, float maxRatio)
 {
     float lum = dot(linearRgb, kRec709Luma);
-    if (lum <= 0.65) return linearRgb;
-    float t = saturate((lum - 0.65) / 0.35);
-    float boost = 1.0 + (maxRatio - 1.0) * (t * t * t) * 0.45;
-    return linearRgb * boost;
+    float maxC = max(linearRgb.r, max(linearRgb.g, linearRgb.b));
+    float sig = lerp(lum, maxC, 0.45);
+    if (sig <= 0.22 || maxRatio <= 1.05) return linearRgb;
+
+    float u = saturate((sig - 0.22) / 0.78);
+    float peakHeadroom = maxRatio * 1.35;
+    float gain = 1.0 + (peakHeadroom - 1.0) * pow(u, 2.2);
+    return linearRgb * gain;
+}
+
+float3 ApplySmoothHdrShoulder(float3 v, float maxRatio, float startKneeRatio)
+{
+    float startKnee = startKneeRatio * maxRatio;
+    float d = max(maxRatio - startKnee, 1e-4);
+    float3 rolled = maxRatio - (d * d) / max(v + d - startKnee, d);
+    return (v <= startKnee) ? v : rolled;
 }
 
 float3 ToneMapAcesHDR(float3 x, float paperWhiteNits, float peakNits)
 {
     float maxRatio = max(peakNits / max(paperWhiteNits, 80.0), 1.0);
-    float lum = max(dot(x, kRec709Luma), 1e-6);
-    float filmicLum = (lum * (2.51 * lum + 0.03)) / (lum * (2.43 * lum + 0.59) + 0.14);
-    float hdrShoulder = (lum * (1.0 + lum / (maxRatio * maxRatio))) / (1.0 + lum / maxRatio);
-    float blend = saturate((lum - 0.5) / 1.5);
-    float targetLum = lerp(filmicLum, min(hdrShoulder, maxRatio), blend);
-    return min(x * (targetLum / lum), maxRatio) * paperWhiteNits;
+    float3 ap1 = max(mul(kAcesInputMat, x), 0.0);
+    ap1 = 0.18 * pow(max(ap1 / 0.18, 1e-6), 1.06);
+    ap1 = ApplySmoothHdrShoulder(ap1, maxRatio, 0.68);
+    float3 outRec709 = max(mul(kAcesOutputMat, ap1), 0.0);
+    return min(outRec709, maxRatio) * paperWhiteNits;
 }
 
 float3 ToneMapNeutralHDR(float3 x, float paperWhiteNits, float peakNits)
 {
     float maxRatio = max(peakNits / max(paperWhiteNits, 80.0), 1.0);
-    float startCompression = 0.80 * maxRatio;
+    float startCompression = 0.72 * maxRatio;
     float peak = max(x.r, max(x.g, x.b));
     if (peak <= startCompression) return x * paperWhiteNits;
-    float d = maxRatio - startCompression;
+    float d = max(maxRatio - startCompression, 1e-4);
     float newPeak = maxRatio - (d * d) / (peak + d - startCompression);
     float3 compressed = x * (newPeak / max(peak, 1e-6));
-    float g = 1.0 - 1.0 / (0.15 * (peak - newPeak) + 1.0);
-    return lerp(compressed, float3(newPeak, newPeak, newPeak), g * 0.35) * paperWhiteNits;
-}
-
-float3 ToneMapReinhardPeak(float3 x, float paperWhiteNits, float peakNits)
-{
-    float maxRatio = max(peakNits / max(paperWhiteNits, 80.0), 1.0);
-    float lum = max(dot(x, kRec709Luma), 1e-6);
-    float newLum = (lum * (1.0 + lum / (maxRatio * maxRatio))) / (1.0 + lum);
-    return min(x * (newLum / lum), maxRatio) * paperWhiteNits;
+    float g = 1.0 - 1.0 / (0.12 * (peak - newPeak) + 1.0);
+    return lerp(compressed, float3(newPeak, newPeak, newPeak), g * 0.25) * paperWhiteNits;
 }
 
 float3 EncodeDisplayOutput(float3 linearRec709Nits)
@@ -153,21 +170,21 @@ void CSMain(uint3 dtid : SV_DispatchThreadID)
 
     float3 scene = max(g_SceneColor.Load(sceneCoord).rgb, 0.0);
     float maxRatio = max(g_PeakNits / max(g_PaperWhiteNits, 80.0), 1.0);
-    if (g_InputIsLinearHdr == 0 && g_EnableAutoHdrExpand != 0 && g_OutputMode != 0)
-    {
-        scene = AutoHdrExpand(scene, maxRatio);
-    }
 
     scene *= g_ExposureScale;
     scene = max(0.18 * pow(max(scene / 0.18, 1e-6), g_Contrast), 0.0);
     float luma = dot(scene, kRec709Luma);
     scene = max(lerp(float3(luma, luma, luma), scene, g_Saturation), 0.0);
 
+    if (g_InputIsLinearHdr == 0 && g_EnableAutoHdrExpand != 0 && g_OutputMode != 0)
+    {
+        scene = ExpandToHdrRange(scene, maxRatio);
+    }
+
     float3 sceneNits;
-    if (g_ToneMapper == 0)      sceneNits = min(scene * g_PaperWhiteNits, g_PeakNits);
-    else if (g_ToneMapper == 1) sceneNits = ToneMapAcesHDR(scene, g_PaperWhiteNits, g_PeakNits);
-    else if (g_ToneMapper == 2) sceneNits = ToneMapNeutralHDR(scene, g_PaperWhiteNits, g_PeakNits);
-    else                        sceneNits = ToneMapReinhardPeak(scene, g_PaperWhiteNits, g_PeakNits);
+    if (g_OutputMode == 0 && g_InputIsLinearHdr == 0) sceneNits = saturate(scene) * g_PaperWhiteNits;
+    else if (g_ToneMapper == 0)                       sceneNits = ToneMapAcesHDR(scene, g_PaperWhiteNits, g_PeakNits);
+    else                                              sceneNits = ToneMapNeutralHDR(scene, g_PaperWhiteNits, g_PeakNits);
 
     g_OutHudless[dtid.xy] = float4(EncodeDisplayOutput(sceneNits), 1.0);
 

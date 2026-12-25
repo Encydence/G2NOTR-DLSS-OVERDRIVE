@@ -82,15 +82,15 @@ bool ConfigManager::Load(const std::wstring& iniPath) {
     s.osdPinned = ReadIniInt(iniPath_, L"OSD", L"Pinned", 0) != 0 ? 1u : 0u;
 
     h.outputMode = static_cast<uint32_t>(std::clamp(ReadIniInt(iniPath_, L"HDR", L"OutputMode", 1), 0, 2));
-    h.toneMapper = static_cast<uint32_t>(std::clamp(ReadIniInt(iniPath_, L"HDR", L"ToneMapper", 1), 0, 3));
+    h.toneMapper = static_cast<uint32_t>(std::clamp(ReadIniInt(iniPath_, L"HDR", L"ToneMapper", 0), 0, 1));
     const float rawPeak = ReadIniFloat(iniPath_, L"HDR", L"PeakLuminanceNits", 0.0f);
     h.peakLuminanceNits = (rawPeak <= 1.0f) ? 0.0f : std::clamp(rawPeak, 200.0f, 10000.0f);
     h.minLuminanceNits = std::clamp(ReadIniFloat(iniPath_, L"HDR", L"MinLuminanceNits", 0.001f), 0.0f, 1.0f);
     h.paperWhiteNits = std::clamp(ReadIniFloat(iniPath_, L"HDR", L"PaperWhiteNits", 205.0f), 80.0f, 600.0f);
     h.uiBrightnessNits = std::clamp(ReadIniFloat(iniPath_, L"HDR", L"UIBrightnessNits", 205.0f), 60.0f, 500.0f);
     h.exposureBiasEV = std::clamp(ReadIniFloat(iniPath_, L"HDR", L"ExposureBiasEV", 0.0f), -3.0f, 3.0f);
-    h.saturation = std::clamp(ReadIniFloat(iniPath_, L"HDR", L"Saturation", 1.05f), 0.5f, 1.5f);
-    h.contrast = std::clamp(ReadIniFloat(iniPath_, L"HDR", L"Contrast", 1.0f), 0.5f, 1.5f);
+    h.saturation = std::clamp(ReadIniFloat(iniPath_, L"HDR", L"Saturation", 1.08f), 0.5f, 1.5f);
+    h.contrast = std::clamp(ReadIniFloat(iniPath_, L"HDR", L"Contrast", 1.04f), 0.5f, 1.5f);
     h.inputIsLinearHDR = ReadIniInt(iniPath_, L"HDR", L"InputIsLinearHDR", 1) != 0 ? 1u : 0u;
     h.enableAutoHdrExpand = ReadIniInt(iniPath_, L"HDR", L"EnableAutoHDRExpansion", 1) != 0 ? 1u : 0u;
 
@@ -216,10 +216,8 @@ const char* ConfigManager::HdrOutputModeToString(ipc::HdrOutputMode m) {
 
 const char* ConfigManager::HdrToneMapperToString(ipc::HdrToneMapper m) {
     switch (m) {
-        case ipc::HdrToneMapper::Passthrough:   return "Passthrough";
         case ipc::HdrToneMapper::AcesFilmicHDR: return "ACES HDR";
         case ipc::HdrToneMapper::NeutralHDR:    return "Neutral HDR";
-        case ipc::HdrToneMapper::ReinhardPeak:  return "Reinhard Peak";
         default:                                return "ACES HDR";
     }
 }

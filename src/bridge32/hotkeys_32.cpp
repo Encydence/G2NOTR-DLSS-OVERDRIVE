@@ -48,9 +48,9 @@ bool HotkeyController::Poll(HWND gameHwnd, uint32_t maxFgMultiplier, float edidM
         changed = true;
     }
 
-    // F7: Cycle HDR Tone Mapper
+    // F7: Cycle HDR Tone Mapper (ACES HDR <-> Neutral HDR)
     if (IsKeyPressedEdge(static_cast<int>(hk.cycleToneMapper), 2)) {
-        h.toneMapper = (h.toneMapper + 1u) % 4u;
+        h.toneMapper = (h.toneMapper + 1u) % 2u;
         const char* name = ConfigManager::HdrToneMapperToString(static_cast<ipc::HdrToneMapper>(h.toneMapper));
         outToast = name;
         G2_LOG_INFO("[Hotkey] HDR Tone Mapper -> %s", name);

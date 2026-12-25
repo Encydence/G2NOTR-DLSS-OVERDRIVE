@@ -79,6 +79,8 @@ private:
     ipc::Float4x4 prevViewProj_{};
     ipc::Float3 prevCameraPos_{};
     ipc::Float3 prevCameraFwd_{0.0f, 0.0f, 1.0f, 0.0f};
+    bool cursorClipped_ = false;
+    RECT lastClipRect_{};
     bool active_ = false;
 };
 

@@ -123,6 +123,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         }
 
         const auto cmd = static_cast<g2dlss::ipc::HostCommand>(shm->command);
+        bool ackSentEarly = false;
         switch (cmd) {
             case g2dlss::ipc::HostCommand::Configure:
                 renderer.Configure(sessionPrefix, shm->surface, shm->settings, shm->telemetry);
@@ -131,27 +132,47 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                 break;
 
             case g2dlss::ipc::HostCommand::BeginFrame:
-                renderer.BeginFrame(shm->frameIndex, shm->settings, shm->gameFocused != 0);
+                renderer.BeginFrame(shm->frameIndex, shm->settings, shm->gameFocused != 0, shm->telemetry);
                 break;
 
-            case g2dlss::ipc::HostCommand::SubmitFrame:
+            case g2dlss::ipc::HostCommand::SubmitFrame: {
+                // Pipelined Zero-Stall SubmitFrame:
+                // Snapshot the small frame packet and immediately release Gothic2.exe's UI/input thread
+                // BEFORE executing D3D12 Present + DLSS-G Flip Metering! Our triple-buffered WDDM ring
+                // keeps slot N completely safe while Gothic2.exe pumps mouse/raw input smoothly.
+                const uint32_t ringSlot        = shm->activeRingSlot;
+                const uint64_t fenceValue      = shm->fenceValue;
+                const auto     cameraSnap      = shm->camera;
+                const auto     settingsSnap    = shm->settings;
+                const bool     focusedSnap     = (shm->gameFocused != 0);
+                const HWND     gameHwndSnap    = reinterpret_cast<HWND>(static_cast<uintptr_t>(shm->surface.gameHwnd));
+                const uint32_t renderWSnap     = shm->surface.renderWidth;
+                const uint32_t renderHSnap     = shm->surface.renderHeight;
+                const uint32_t outputWSnap     = shm->surface.outputWidth;
+                const uint32_t outputHSnap     = shm->surface.outputHeight;
+
+                shm->ackSeq = shm->commandSeq;
+                SetEvent(hostEvt);
+                ackSentEarly = true;
+
                 renderer.RenderAndPresent(
-                    shm->activeRingSlot,
-                    shm->fenceValue,
-                    shm->camera,
-                    shm->settings,
-                    shm->gameFocused != 0,
+                    ringSlot,
+                    fenceValue,
+                    cameraSnap,
+                    settingsSnap,
+                    focusedSnap,
                     shm->telemetry);
                 osd.Update(
-                    reinterpret_cast<HWND>(static_cast<uintptr_t>(shm->surface.gameHwnd)),
-                    shm->settings,
+                    gameHwndSnap,
+                    settingsSnap,
                     shm->telemetry,
-                    shm->surface.renderWidth,
-                    shm->surface.renderHeight,
-                    shm->surface.outputWidth,
-                    shm->surface.outputHeight,
-                    shm->gameFocused != 0);
+                    renderWSnap,
+                    renderHSnap,
+                    outputWSnap,
+                    outputHSnap,
+                    focusedSnap);
                 break;
+            }
 
             case g2dlss::ipc::HostCommand::Shutdown:
                 G2_LOG_INFO("Received Shutdown command from Bridge32.");
@@ -162,8 +183,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                 break;
         }
 
-        shm->ackSeq = shm->commandSeq;
-        SetEvent(hostEvt);
+        if (!ackSentEarly) {
+            shm->ackSeq = shm->commandSeq;
+            SetEvent(hostEvt);
+        }
     }
 
     osd.Shutdown();

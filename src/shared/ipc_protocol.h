@@ -58,10 +58,9 @@ enum class HdrOutputMode : uint32_t {
 };
 
 enum class HdrToneMapper : uint32_t {
-    Passthrough    = 0, // Scene is already HDR-graded; scale paper-white only
-    AcesFilmicHDR  = 1, // Peak-aware HDR ACES filmic roll-off
-    NeutralHDR     = 2, // Hue-preserving neutral highlight roll-off (Frostbite/Khronos style)
-    ReinhardPeak   = 3  // Extended luminance Reinhard roll-off to display peak nits
+    AcesFilmicHDR  = 0, // Filmic HDR ACES (AP1 color space + peak-aware HDR shoulder)
+    NeutralHDR     = 1, // Hue-preserving Neutral HDR (BT.2446 / Khronos peak roll-off)
+    Count
 };
 
 enum class HostCommand : uint32_t {
@@ -104,8 +103,8 @@ struct alignas(8) HdrConfigBlock {
     float    paperWhiteNits     = 205.0f;  // Diffuse SDR white in HDR (nits)
     float    uiBrightnessNits   = 205.0f;  // Gothic 2 HUD/menus/dialog text brightness (nits)
     float    exposureBiasEV     = 0.0f;    // Scene exposure trim in EV stops (-3..+3)
-    float    saturation         = 1.05f;   // Subtle HDR gamut vibrancy
-    float    contrast           = 1.0f;    // Midtone contrast
+    float    saturation         = 1.08f;   // Subtle HDR gamut vibrancy
+    float    contrast           = 1.04f;   // Crisp HDR midtone contrast
     uint32_t inputIsLinearHDR   = 1;       // 1 = GD3D11 pre-tonemap FP16, 0 = extended sRGB->Linear
     uint32_t enableAutoHdrExpand = 1;      // Smoothly expand bright highlights (>1.0) if SDR input
     uint32_t pad0               = 0;

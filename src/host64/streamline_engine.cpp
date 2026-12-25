@@ -401,6 +401,7 @@ bool StreamlineEngine::SetFrameConstants(const ipc::FrameCameraData& cam, bool d
 
     c.jitterOffset = { cam.jitterOffsetX, cam.jitterOffsetY };
     c.mvecScale = { cam.mvScaleX, cam.mvScaleY };
+    c.cameraPinholeOffset = { 0.0f, 0.0f };
     c.cameraPos = { cam.cameraPos.x, cam.cameraPos.y, cam.cameraPos.z };
     c.cameraUp = { cam.cameraUp.x, cam.cameraUp.y, cam.cameraUp.z };
     c.cameraRight = { cam.cameraRight.x, cam.cameraRight.y, cam.cameraRight.z };

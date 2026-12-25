@@ -63,8 +63,10 @@ LRESULT CALLBACK PresentWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         case WM_LBUTTONUP:
         case WM_RBUTTONUP:
         case WM_MBUTTONUP:
-        case WM_MOUSEMOVE:
         case WM_MOUSEWHEEL:
+            // Note: Do NOT forward WM_MOUSEMOVE via PostMessageW — GRawInput / DirectInput
+            // already reads raw mouse hardware directly, and flooding Gothic2's message queue
+            // with 1000 Hz WM_MOUSEMOVE causes choppy camera panning!
             if (gameHwnd && IsWindow(gameHwnd) && focused) {
                 PostMessageW(gameHwnd, msg, wParam, lParam);
                 return 0;
@@ -683,9 +685,22 @@ bool D3D12Renderer::Configure(
     return true;
 }
 
-void D3D12Renderer::BeginFrame(uint64_t frameIndex, const ipc::ModSettingsBlock& settings, bool gameFocused) {
+void D3D12Renderer::BeginFrame(
+    uint64_t frameIndex,
+    const ipc::ModSettingsBlock& settings,
+    bool gameFocused,
+    ipc::TelemetryBlock& outTelemetry) {
     PumpWindowMessages();
     SyncPresentWindowToGame(gameHwnd_, gameFocused);
+    if (outputWidth_ >= 64 && outputHeight_ >= 64) {
+        uint32_t optW = outputWidth_;
+        uint32_t optH = outputHeight_;
+        streamline_.QueryOptimalDlssResolution(
+            static_cast<ipc::DlssMode>(settings.dlssMode),
+            outputWidth_, outputHeight_, optW, optH);
+        outTelemetry.optimalRenderWidth = optW;
+        outTelemetry.optimalRenderHeight = optH;
+    }
     streamline_.BeginFrame(frameIndex, settings, gameFocused);
 }
 

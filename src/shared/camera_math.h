@@ -43,20 +43,34 @@ inline void ComputeHaltonJitter(
     outJitterY = Halton(sampleIdx, 3) - 0.5f;
 }
 
-// Apply pixel-space jitter to a DirectX row-major left-handed projection matrix
-// Matches GD3D11 / DirectXMath XMFLOAT4X4 row-major convention:
-//   clip.x = x * P._11 + z * P._31
-//   clip.y = y * P._22 + z * P._32
-inline ipc::Float4x4 ApplyProjectionJitterRowMajor(
+// Apply pixel-space jitter to either a row-major DirectXMath projection matrix
+// OR a transposed column-major projection matrix (as stored in SaiyansKing GD3D11).
+inline ipc::Float4x4 ApplyProjectionJitterAuto(
     const ipc::Float4x4& proj,
     float jitterPixelX,
     float jitterPixelY,
     uint32_t renderWidth,
     uint32_t renderHeight) {
     ipc::Float4x4 out = proj;
-    if (renderWidth > 0 && renderHeight > 0) {
-        out.m[8]  += (2.0f * jitterPixelX) / static_cast<float>(renderWidth);
-        out.m[9]  -= (2.0f * jitterPixelY) / static_cast<float>(renderHeight);
+    if (renderWidth == 0 || renderHeight == 0) {
+        return out;
+    }
+    const float jx = (2.0f * jitterPixelX) / static_cast<float>(renderWidth);
+    const float jy = (-2.0f * jitterPixelY) / static_cast<float>(renderHeight);
+
+    const bool isColumnMajor =
+        (std::fabs(proj.m[15]) < 1e-4f) &&
+        (std::fabs(std::fabs(proj.m[14]) - 1.0f) < 1e-3f) &&
+        (std::fabs(proj.m[11]) > 1e-4f);
+
+    if (isColumnMajor) {
+        // Transposed layout: clip.x = x * m[0] + z * m[2], clip.y = y * m[5] + z * m[6]
+        out.m[2] += jx;
+        out.m[6] += jy;
+    } else {
+        // Row-major layout: clip.x = x * m[0] + z * m[8], clip.y = y * m[5] + z * m[9]
+        out.m[8] += jx;
+        out.m[9] += jy;
     }
     return out;
 }

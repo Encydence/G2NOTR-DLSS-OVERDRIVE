@@ -180,7 +180,10 @@ void BridgeCore::Shutdown() {
         return;
     }
     G2_LOG_INFO("BridgeCore shutting down...");
-    ClipCursor(nullptr);
+    if (cursorClipped_) {
+        ClipCursor(nullptr);
+        cursorClipped_ = false;
+    }
     active_ = false;
     host_.Stop();
     sharedRing_.Shutdown();
@@ -205,10 +208,22 @@ bool BridgeCore::Resize(uint32_t outputWidth, uint32_t outputHeight) {
     math::ComputeDefaultDlssRenderSize(
         static_cast<ipc::DlssMode>(ConfigManager::Instance().Get().settings.dlssMode),
         outputWidth_, outputHeight_,
-        renderWidth_, renderHeight_);
+        desiredRenderWidth_, desiredRenderHeight_);
+    renderWidth_ = desiredRenderWidth_;
+    renderHeight_ = desiredRenderHeight_;
 
     hasPrevCamera_ = false;
-    return ConfigureHostSurfaces(renderWidth_, renderHeight_, outputWidth_, outputHeight_);
+    const bool ok = ConfigureHostSurfaces(renderWidth_, renderHeight_, outputWidth_, outputHeight_);
+    if (ok) {
+        if (auto* shm = host_.SharedMem()) {
+            if (shm->telemetry.optimalRenderWidth >= 64 && shm->telemetry.optimalRenderHeight >= 64 &&
+                shm->telemetry.optimalRenderWidth <= outputWidth_ && shm->telemetry.optimalRenderHeight <= outputHeight_) {
+                desiredRenderWidth_ = shm->telemetry.optimalRenderWidth;
+                desiredRenderHeight_ = shm->telemetry.optimalRenderHeight;
+            }
+        }
+    }
+    return ok;
 }
 
 bool BridgeCore::BeginFrame(
@@ -245,18 +260,10 @@ bool BridgeCore::BeginFrame(
             desiredRenderWidth_, desiredRenderHeight_);
     }
 
-    // Track Streamline's optimal render resolution without recreating sharedRing_ prematurely
-    // (SubmitFrame matches sharedRing_ to the actual incoming GD3D11 texture dimensions).
-    if (shm->telemetry.optimalRenderWidth >= 64 && shm->telemetry.optimalRenderHeight >= 64 &&
-        shm->telemetry.optimalRenderWidth <= outputWidth_ && shm->telemetry.optimalRenderHeight <= outputHeight_) {
-        desiredRenderWidth_ = shm->telemetry.optimalRenderWidth;
-        desiredRenderHeight_ = shm->telemetry.optimalRenderHeight;
-    }
-
     const bool gameFocused = (GetForegroundWindow() == gameHwnd_) && !IsIconic(gameHwnd_);
 
-    // Confine mouse cursor inside Gothic 2 window while focused so it cannot leave the screen
-    // (and release immediately on Alt-Tab).
+    // Confine mouse cursor ONLY on focus/rect transitions (never call ClipCursor 200x/sec,
+    // which causes micro-stutters with GRawInput mouse panning).
     if (gameFocused && gameHwnd_) {
         RECT cr{};
         if (GetClientRect(gameHwnd_, &cr)) {
@@ -265,22 +272,37 @@ bool BridgeCore::BeginFrame(
             ClientToScreen(gameHwnd_, &tl);
             ClientToScreen(gameHwnd_, &br);
             RECT clip{ tl.x, tl.y, br.x, br.y };
-            ClipCursor(&clip);
+            const bool rectChanged = !cursorClipped_ ||
+                clip.left != lastClipRect_.left || clip.top != lastClipRect_.top ||
+                clip.right != lastClipRect_.right || clip.bottom != lastClipRect_.bottom;
+            if (rectChanged) {
+                ClipCursor(&clip);
+                lastClipRect_ = clip;
+                cursorClipped_ = true;
+            }
         }
-    } else {
+    } else if (cursorClipped_) {
         ClipCursor(nullptr);
+        cursorClipped_ = false;
     }
 
     shm->frameIndex = frameIndex;
     shm->gameFocused = gameFocused ? 1u : 0u;
 
-    // Trigger NVIDIA Reflex Sleep + PCL SimulationStart in the 64-bit host BEFORE ZenGin sim
+    // Trigger NVIDIA Reflex Sleep + PCL SimulationStart + fresh Streamline optimal DLSS resolution query
     host_.SendCommandAndWait(ipc::HostCommand::BeginFrame, 500);
+
+    // Adopt Streamline's exact optimal render resolution (already updated for any F5 mode change!)
+    if (shm->telemetry.optimalRenderWidth >= 64 && shm->telemetry.optimalRenderHeight >= 64 &&
+        shm->telemetry.optimalRenderWidth <= outputWidth_ && shm->telemetry.optimalRenderHeight <= outputHeight_) {
+        desiredRenderWidth_ = shm->telemetry.optimalRenderWidth;
+        desiredRenderHeight_ = shm->telemetry.optimalRenderHeight;
+    }
 
     // Compute Halton(2,3) camera jitter only when DLSS / DLAA is enabled
     const auto dlssMode = static_cast<ipc::DlssMode>(shm->settings.dlssMode);
     if (dlssMode != ipc::DlssMode::Off) {
-        math::ComputeHaltonJitter(frameIndex, renderWidth_, outputWidth_, curJitterX_, curJitterY_);
+        math::ComputeHaltonJitter(frameIndex, desiredRenderWidth_, outputWidth_, curJitterX_, curJitterY_);
     } else {
         curJitterX_ = 0.0f;
         curJitterY_ = 0.0f;
@@ -297,9 +319,12 @@ void BridgeCore::ApplyProjectionJitter(float* projMatrixRowMajor16, uint32_t ren
     if (!projMatrixRowMajor16 || renderWidth == 0 || renderHeight == 0) {
         return;
     }
+    if (curJitterX_ == 0.0f && curJitterY_ == 0.0f) {
+        return;
+    }
     ipc::Float4x4 proj{};
     std::memcpy(proj.m, projMatrixRowMajor16, sizeof(proj.m));
-    const auto jittered = math::ApplyProjectionJitterRowMajor(proj, curJitterX_, curJitterY_, renderWidth, renderHeight);
+    const auto jittered = math::ApplyProjectionJitterAuto(proj, curJitterX_, curJitterY_, renderWidth, renderHeight);
     std::memcpy(projMatrixRowMajor16, jittered.m, sizeof(jittered.m));
 }
 
@@ -328,18 +353,47 @@ bool BridgeCore::SubmitFrame(const G2DLSS_FrameSubmitInfo* info) {
     std::memcpy(cam.projMatrixUnjittered.m, info->projMatrixUnjittered, sizeof(cam.projMatrixUnjittered.m));
 
     // Auto-normalize view and projection matrices to true row-major DirectXMath convention.
-    // SaiyansKing GD3D11 stores GetProjectionMatrix() transposed (column-major) for HLSL cbuffers!
-    // Fixing transpose mismatches makes ClipToPrevClip camera motion vectors pixel-exact for DLSS-FG.
+    // SaiyansKing GD3D11 stores GetProjectionMatrix() transposed (column-major) AND uses Reversed-Z!
     const bool viewWasTransposed = math::NormalizeViewToRowMajor(cam.viewMatrix);
     const bool projWasTransposed = math::NormalizeProjToRowMajor(cam.projMatrixUnjittered);
+
+    // Auto-detect Reversed-Z depth from normalized row-major projection matrix:
+    //   Standard-Z LH: _33 = +far/(far-near) (~1.0), _43 = -near*far/(far-near) (< 0)
+    //   Reversed-Z LH: _33 = -near/(far-near) (~0.0), _43 = +near*far/(far-near) (> 0)
+    const float p33 = cam.projMatrixUnjittered.m[10];
+    const float p43 = cam.projMatrixUnjittered.m[14];
+    const bool detectedReversedZ = (p33 <= 0.05f && p43 > 0.0f);
+    const bool depthInverted = detectedReversedZ || (info->depthInverted != 0);
+
+    float normNear = info->nearPlane > 0.0f ? info->nearPlane : 25.0f;
+    float normFar  = info->farPlane > normNear ? info->farPlane : 100000.0f;
+    if (detectedReversedZ) {
+        if (std::fabs(p33) > 1e-6f) {
+            const float estFar  = p43 / std::fabs(p33);
+            const float estNear = p43 / (1.0f - p33);
+            if (estNear > 0.01f && estFar > estNear) {
+                normNear = estNear;
+                normFar  = estFar;
+            }
+        } else {
+            normNear = p43;
+            normFar  = 100000.0f;
+        }
+    } else if (std::fabs(p33) > 1e-5f && std::fabs(p33 - 1.0f) > 1e-6f) {
+        const float estNear = -p43 / p33;
+        const float estFar  = -p43 / (p33 - 1.0f);
+        if (estNear > 0.01f && estFar > estNear) {
+            normNear = estNear;
+            normFar  = estFar;
+        }
+    }
 
     static bool s_loggedCameraMatrices = false;
     if (!s_loggedCameraMatrices && info->resetHistory == 0) {
         s_loggedCameraMatrices = true;
-        G2_LOG_INFO("First 3D Camera (viewT=%d, projT=%d): pos=(%.1f,%.1f,%.1f) viewRow3=(%.1f,%.1f,%.1f,%.1f) proj=(%.3f,%.3f,%.4f,%.3f | %.3f,%.3f)",
-            viewWasTransposed ? 1 : 0, projWasTransposed ? 1 : 0,
+        G2_LOG_INFO("First 3D Camera (viewT=%d, projT=%d, revZ=%d, near=%.2f, far=%.0f): pos=(%.1f,%.1f,%.1f) proj=(%.3f,%.3f,%.5f,%.3f | %.3f,%.3f)",
+            viewWasTransposed ? 1 : 0, projWasTransposed ? 1 : 0, depthInverted ? 1 : 0, normNear, normFar,
             info->cameraPos[0], info->cameraPos[1], info->cameraPos[2],
-            cam.viewMatrix.m[12], cam.viewMatrix.m[13], cam.viewMatrix.m[14], cam.viewMatrix.m[15],
             cam.projMatrixUnjittered.m[0], cam.projMatrixUnjittered.m[5],
             cam.projMatrixUnjittered.m[10], cam.projMatrixUnjittered.m[11],
             cam.projMatrixUnjittered.m[14], cam.projMatrixUnjittered.m[15]);
@@ -347,23 +401,12 @@ bool BridgeCore::SubmitFrame(const G2DLSS_FrameSubmitInfo* info) {
 
     cam.viewProjUnjittered = math::MultiplyRowMajor(cam.viewMatrix, cam.projMatrixUnjittered);
 
-    // Derive camera basis vectors & near/far/vfov from the normalized row-major matrices
+    // Derive camera basis vectors & vfov from the normalized row-major matrices
     cam.cameraPos     = { info->cameraPos[0], info->cameraPos[1], info->cameraPos[2], 0.0f };
     cam.cameraRight   = { cam.viewMatrix.m[0], cam.viewMatrix.m[4], cam.viewMatrix.m[8],  0.0f };
     cam.cameraUp      = { cam.viewMatrix.m[1], cam.viewMatrix.m[5], cam.viewMatrix.m[9],  0.0f };
     cam.cameraForward = { cam.viewMatrix.m[2], cam.viewMatrix.m[6], cam.viewMatrix.m[10], 0.0f };
 
-    float normNear = info->nearPlane > 0.0f ? info->nearPlane : 25.0f;
-    float normFar  = info->farPlane > normNear ? info->farPlane : 100000.0f;
-    if (std::fabs(cam.projMatrixUnjittered.m[10]) > 1e-5f &&
-        std::fabs(cam.projMatrixUnjittered.m[10] - 1.0f) > 1e-6f) {
-        const float estNear = -cam.projMatrixUnjittered.m[14] / cam.projMatrixUnjittered.m[10];
-        const float estFar  = -cam.projMatrixUnjittered.m[14] / (cam.projMatrixUnjittered.m[10] - 1.0f);
-        if (estNear > 0.01f && estFar > estNear) {
-            normNear = estNear;
-            normFar  = estFar;
-        }
-    }
     const float normVfov = (std::fabs(cam.projMatrixUnjittered.m[5]) > 1e-4f)
         ? (2.0f * std::atan(1.0f / std::fabs(cam.projMatrixUnjittered.m[5])))
         : (info->fovVerticalRad > 0.05f ? info->fovVerticalRad : 1.134464f);
@@ -377,7 +420,7 @@ bool BridgeCore::SubmitFrame(const G2DLSS_FrameSubmitInfo* info) {
     cam.jitterOffsetY = curJitterY_;
     cam.mvScaleX = 1.0f; // Motion vectors are already written in normalized UV [-1, 1] space
     cam.mvScaleY = 1.0f;
-    cam.depthInverted = info->depthInverted ? 1u : 0u;
+    cam.depthInverted = depthInverted ? 1u : 0u;
     cam.mvJittered = 0u;
 
     bool reset = (info->resetHistory != 0) || !hasPrevCamera_;
@@ -423,7 +466,7 @@ bool BridgeCore::SubmitFrame(const G2DLSS_FrameSubmitInfo* info) {
             cam.clipToPrevClip,
             renderWidth_,
             renderHeight_,
-            info->depthInverted != 0,
+            depthInverted,
             info->inputIsLinearHdr != 0)) {
         return false;
     }
@@ -483,8 +526,8 @@ bool BridgeCore::GetTelemetry(G2DLSS_Telemetry* outTelemetry) const {
     outTelemetry->dlssgMultiplier = t.dlssgActiveMultiplier;
     outTelemetry->reflexSupported = t.reflexSupported;
     outTelemetry->activeHdrMode = t.activeHdrMode;
-    outTelemetry->renderWidth = renderWidth_;
-    outTelemetry->renderHeight = renderHeight_;
+    outTelemetry->renderWidth = (desiredRenderWidth_ >= 64) ? desiredRenderWidth_ : renderWidth_;
+    outTelemetry->renderHeight = (desiredRenderHeight_ >= 64) ? desiredRenderHeight_ : renderHeight_;
     outTelemetry->outputWidth = outputWidth_;
     outTelemetry->outputHeight = outputHeight_;
     outTelemetry->nativeFps = t.nativeFps;

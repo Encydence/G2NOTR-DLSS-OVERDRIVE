@@ -34,7 +34,7 @@ private:
         uint32_t width;
         uint32_t height;
         uint32_t outputMode;       // 0 = SDR, 1 = scRGB FP16, 2 = HDR10 PQ
-        uint32_t toneMapper;       // 0 = Passthrough, 1 = ACES HDR, 2 = Neutral HDR, 3 = Reinhard Peak
+        uint32_t toneMapper;       // 0 = ACES HDR, 1 = Neutral HDR
 
         float peakLuminanceNits;
         float minLuminanceNits;

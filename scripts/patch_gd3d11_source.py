@@ -157,15 +157,28 @@ def patch_graphics_engine_base(gd3d11_root: Path) -> list[str]:
 
     text = ensure_include(text, '#include "G2DLSSIntegration.h"')
 
-    # Hook 1: Destructor -> OnShutdown()
+    # Hook 1a: Destructor -> OnShutdown()
     dtor_span = extract_function_span(text, r"D3D11GraphicsEngineBase::~D3D11GraphicsEngineBase\s*\([^)]*\)")
     if dtor_span:
         open_b, _ = dtor_span
         inject = "\n    G2DLSSIntegration::Instance().OnShutdown();\n"
         text = text[: open_b + 1] + inject + text[open_b + 1 :]
-        print("  [Hook 1/4] Patched D3D11GraphicsEngineBase::~D3D11GraphicsEngineBase -> OnShutdown()")
+        print("  [Hook 1a/5] Patched D3D11GraphicsEngineBase::~D3D11GraphicsEngineBase -> OnShutdown()")
     else:
         errors.append("Anchor not found: D3D11GraphicsEngineBase::~D3D11GraphicsEngineBase")
+
+    # Hook 1b: Apply Halton(2,3) subpixel jitter to 3D projection matrix uploads
+    # Engine::GAPI->GetProjectionMatrix() itself remains unjittered for motion vectors & Streamline!
+    proj_pattern = r"const\s+XMFLOAT4X4&\s+proj\s*=\s*Engine::GAPI->GetProjectionMatrix\s*\(\s*\)\s*;"
+    proj_replacement = (
+        "const XMFLOAT4X4 proj = G2DLSSIntegration::Instance().GetJitteredProjection( "
+        "Engine::GAPI->GetProjectionMatrix() );"
+    )
+    text, jitter_count = re.subn(proj_pattern, proj_replacement, text)
+    if jitter_count > 0:
+        print(f"  [Hook 1b/5] Patched {jitter_count} 3D projection uploads -> Halton(2,3) DLSS Jitter")
+    else:
+        print("  [Hook 1b/5] Note: No 'const XMFLOAT4X4& proj = Engine::GAPI->GetProjectionMatrix();' anchors found.")
 
     write_text(base_cpp, text)
     return errors
@@ -187,36 +200,83 @@ def patch_graphics_engine(gd3d11_root: Path) -> list[str]:
     text = ensure_include(
         text,
         '#include "G2DLSSIntegration.h"\n'
-        'static bool g2OverdriveWorldRenderedThisFrame = false;',
+        'static bool g2OverdriveWorldRenderedThisFrame = false;\n'
+        'static int g2OverdriveDisplayW = 0;\n'
+        'static int g2OverdriveDisplayH = 0;\n'
+        'static uint32_t g2OverdriveLastAppliedRenderW = 0;\n'
+        'static uint32_t g2OverdriveLastAppliedRenderH = 0;\n'
+        'static bool g2OverdriveApplyingDlssScale = false;',
     )
 
-    # Hook 2: D3D11GraphicsEngine::OnResize -> OnInitialize / OnResize
+    # Hook 2: D3D11GraphicsEngine::OnResize -> Capture true display output size, initialize Bridge,
+    # and scale GD3D11 internal 3D Resolution (DepthStencilBuffer + HDRBackBuffer) for true DLSS SR!
+    m_resize_sig = re.search(r"D3D11GraphicsEngine::OnResize\s*\(\s*(?:const\s+)?INT2\s*&?\s*(\w+)\s*\)", text)
     resize_span = extract_function_span(text, r"D3D11GraphicsEngine::OnResize\s*\([^)]*\)")
     if resize_span:
         open_b, close_b = resize_span
         body = text[open_b + 1 : close_b]
-        ret_matches = list(re.finditer(r"return\s+XR_SUCCESS\s*;", body))
-        hook_code = (
-            "\n    // --- G2NOTR-DLSS-OVERDRIVE: Initialize or Resize 64-bit Streamline & HDR Bridge ---\n"
-            "    if ( GetDevice().Get() && GetContext().Get() && OutputWindow && Resolution.x > 0 && Resolution.y > 0 ) {\n"
-            "        if ( !G2DLSSIntegration::Instance().IsActive() ) {\n"
-            "            G2DLSSIntegration::Instance().OnInitialize(\n"
-            "                GetDevice().Get(), GetContext().Get(), OutputWindow,\n"
-            "                static_cast<uint32_t>(Resolution.x), static_cast<uint32_t>(Resolution.y) );\n"
-            "        } else {\n"
-            "            G2DLSSIntegration::Instance().OnResize(\n"
-            "                static_cast<uint32_t>(Resolution.x), static_cast<uint32_t>(Resolution.y) );\n"
+        param_name = m_resize_sig.group(1) if m_resize_sig else None
+
+        capture_snippet = ""
+        if param_name:
+            capture_snippet = (
+                f"\n    if ( !g2OverdriveApplyingDlssScale && {param_name}.x >= 64 && {param_name}.y >= 64 ) {{\n"
+                f"        g2OverdriveDisplayW = {param_name}.x;\n"
+                f"        g2OverdriveDisplayH = {param_name}.y;\n"
+                f"    }}\n"
+            )
+
+        scale_snippet = (
+            "\n    // --- G2NOTR-DLSS-OVERDRIVE: Init/Resize Bridge at Display Output Size & Apply DLSS Internal Scale ---\n"
+            "    {\n"
+            "        uint32_t g2OutW = static_cast<uint32_t>(g2OverdriveDisplayW >= 64 ? g2OverdriveDisplayW : Resolution.x);\n"
+            "        uint32_t g2OutH = static_cast<uint32_t>(g2OverdriveDisplayH >= 64 ? g2OverdriveDisplayH : Resolution.y);\n"
+            "        if ( SwapChain ) {\n"
+            "            DXGI_SWAP_CHAIN_DESC g2ScDesc{};\n"
+            "            if ( SUCCEEDED( SwapChain->GetDesc( &g2ScDesc ) ) && g2ScDesc.BufferDesc.Width >= 64 && g2ScDesc.BufferDesc.Height >= 64 ) {\n"
+            "                g2OutW = g2ScDesc.BufferDesc.Width;\n"
+            "                g2OutH = g2ScDesc.BufferDesc.Height;\n"
+            "                g2OverdriveDisplayW = static_cast<int>(g2OutW);\n"
+            "                g2OverdriveDisplayH = static_cast<int>(g2OutH);\n"
+            "            }\n"
+            "        }\n"
+            "        if ( GetDevice().Get() && GetContext().Get() && OutputWindow && g2OutW >= 64 && g2OutH >= 64 ) {\n"
+            "            auto& g2dlss = G2DLSSIntegration::Instance();\n"
+            "            if ( !g2dlss.IsActive() ) {\n"
+            "                g2dlss.OnInitialize( GetDevice().Get(), GetContext().Get(), OutputWindow, g2OutW, g2OutH );\n"
+            "            } else if ( g2dlss.GetOutputWidth() != g2OutW || g2dlss.GetOutputHeight() != g2OutH ) {\n"
+            "                g2dlss.OnResize( g2OutW, g2OutH );\n"
+            "            }\n"
+            "            if ( g2dlss.IsActive() && g2dlss.GetRenderWidth() >= 64 && g2dlss.GetRenderHeight() >= 64 ) {\n"
+            "                Resolution.x = static_cast<int>(g2dlss.GetRenderWidth());\n"
+            "                Resolution.y = static_cast<int>(g2dlss.GetRenderHeight());\n"
+            "                g2OverdriveLastAppliedRenderW = g2dlss.GetRenderWidth();\n"
+            "                g2OverdriveLastAppliedRenderH = g2dlss.GetRenderHeight();\n"
+            "            }\n"
             "        }\n"
             "    }\n"
         )
-        if ret_matches:
-            pos = open_b + 1 + ret_matches[-1].start()
-            text = text[:pos] + hook_code + "    " + text[pos:]
+
+        # Inject right BEFORE DepthStencilBuffer & HDRBackBuffer allocation (AFTER SwapChain creation!)
+        dsb_anchor = re.search(r"([ \t]*//[ \t]*Recreate DepthStencilBuffer)", body)
+        if not dsb_anchor:
+            dsb_anchor = re.search(r"([ \t]*DepthStencilBuffer\s*=\s*std::make_unique<RenderToDepthStencilBuffer>)", body)
+
+        if dsb_anchor:
+            new_body = capture_snippet + body[: dsb_anchor.start()] + scale_snippet + body[dsb_anchor.start() :]
+            text = text[: open_b + 1] + new_body + text[close_b:]
+            print("  [Hook 2/5] Patched D3D11GraphicsEngine::OnResize -> True DLSS Internal Resolution Scaling")
         else:
-            text = text[:close_b] + hook_code + text[close_b:]
-        print("  [Hook 2/4] Patched D3D11GraphicsEngine::OnResize -> OnInitialize / OnResize")
+            ret_matches = list(re.finditer(r"return\s+XR_SUCCESS\s*;", body))
+            if ret_matches:
+                pos = ret_matches[-1].start()
+                new_body = capture_snippet + body[:pos] + scale_snippet + "    " + body[pos:]
+            else:
+                new_body = capture_snippet + body + scale_snippet
+            text = text[: open_b + 1] + new_body + text[close_b:]
+            print("  [Hook 2/5] Patched D3D11GraphicsEngine::OnResize (end-of-function fallback)")
     else:
-        print("  [Hook 2/4] Note: D3D11GraphicsEngine::OnResize not found; lazy init in Present() will handle initialization.")
+        print("  [Hook 2/5] Note: D3D11GraphicsEngine::OnResize not found; lazy init in Present() will handle initialization.")
 
     # Hook 3: D3D11GraphicsEngine::OnStartWorldRendering -> OnBeginFrame + mark 3D world active
     start_span = extract_function_span(text, r"D3D11GraphicsEngine::OnStartWorldRendering\s*\([^)]*\)")
@@ -227,7 +287,7 @@ def patch_graphics_engine(gd3d11_root: Path) -> list[str]:
             "    G2DLSSIntegration::Instance().OnBeginFrame();\n"
         )
         text = text[: open_b + 1] + inject + text[open_b + 1 :]
-        print("  [Hook 3/4] Patched D3D11GraphicsEngine::OnStartWorldRendering -> OnBeginFrame()")
+        print("  [Hook 3/5] Patched D3D11GraphicsEngine::OnStartWorldRendering -> OnBeginFrame()")
     else:
         errors.append("Anchor not found: D3D11GraphicsEngine::OnStartWorldRendering")
 
@@ -284,13 +344,22 @@ def patch_graphics_engine(gd3d11_root: Path) -> list[str]:
                 "            return tex;\n"
                 "        };\n"
                 "        auto& g2dlss = G2DLSSIntegration::Instance();\n"
-                "        if ( GetDevice().Get() && GetContext().Get() && OutputWindow && Resolution.x > 0 && Resolution.y > 0 ) {\n"
-                "            const uint32_t curW = static_cast<uint32_t>(Resolution.x);\n"
-                "            const uint32_t curH = static_cast<uint32_t>(Resolution.y);\n"
+                "        uint32_t g2OutW = static_cast<uint32_t>(g2OverdriveDisplayW >= 64 ? g2OverdriveDisplayW : Resolution.x);\n"
+                "        uint32_t g2OutH = static_cast<uint32_t>(g2OverdriveDisplayH >= 64 ? g2OverdriveDisplayH : Resolution.y);\n"
+                "        if ( SwapChain ) {\n"
+                "            DXGI_SWAP_CHAIN_DESC g2ScDesc{};\n"
+                "            if ( SUCCEEDED( SwapChain->GetDesc( &g2ScDesc ) ) && g2ScDesc.BufferDesc.Width >= 64 && g2ScDesc.BufferDesc.Height >= 64 ) {\n"
+                "                g2OutW = g2ScDesc.BufferDesc.Width;\n"
+                "                g2OutH = g2ScDesc.BufferDesc.Height;\n"
+                "                g2OverdriveDisplayW = static_cast<int>(g2OutW);\n"
+                "                g2OverdriveDisplayH = static_cast<int>(g2OutH);\n"
+                "            }\n"
+                "        }\n"
+                "        if ( GetDevice().Get() && GetContext().Get() && OutputWindow && g2OutW >= 64 && g2OutH >= 64 ) {\n"
                 "            if ( !g2dlss.IsActive() ) {\n"
-                "                g2dlss.OnInitialize( GetDevice().Get(), GetContext().Get(), OutputWindow, curW, curH );\n"
-                "            } else if ( g2dlss.GetOutputWidth() != curW || g2dlss.GetOutputHeight() != curH ) {\n"
-                "                g2dlss.OnResize( curW, curH );\n"
+                "                g2dlss.OnInitialize( GetDevice().Get(), GetContext().Get(), OutputWindow, g2OutW, g2OutH );\n"
+                "            } else if ( g2dlss.GetOutputWidth() != g2OutW || g2dlss.GetOutputHeight() != g2OutH ) {\n"
+                "                g2dlss.OnResize( g2OutW, g2OutH );\n"
                 "            }\n"
                 "        }\n"
                 "        if ( g2dlss.IsActive() && SwapChain && DepthStencilBuffer ) {\n"
@@ -360,9 +429,37 @@ def patch_graphics_engine(gd3d11_root: Path) -> list[str]:
                 r"(g2OverdrivePresented ? S_OK : \1)",
                 body[sc_match.start() :],
             )
+
+            # Hook 5: Live DLSS Resolution Scale Sync right before final return XR_SUCCESS in Present()
+            # When the user presses F5 (Off / DLAA / Quality / Balanced / Performance / Ultra Perf),
+            # safely re-invoke OnResize(displayRes) at frame end to resize internal 3D buffers!
+            live_scale_snippet = (
+                "\n    // --- G2NOTR-DLSS-OVERDRIVE: Apply live F5 DLSS internal resolution changes at frame end ---\n"
+                "    if ( !g2OverdriveApplyingDlssScale && G2DLSSIntegration::Instance().IsActive() &&\n"
+                "         g2OverdriveDisplayW >= 64 && g2OverdriveDisplayH >= 64 ) {\n"
+                "        const uint32_t g2WantW = G2DLSSIntegration::Instance().GetRenderWidth();\n"
+                "        const uint32_t g2WantH = G2DLSSIntegration::Instance().GetRenderHeight();\n"
+                "        if ( g2WantW >= 64 && g2WantH >= 64 &&\n"
+                "             (g2WantW != g2OverdriveLastAppliedRenderW || g2WantH != g2OverdriveLastAppliedRenderH) &&\n"
+                "             (static_cast<uint32_t>(Resolution.x) != g2WantW || static_cast<uint32_t>(Resolution.y) != g2WantH) ) {\n"
+                "            g2OverdriveLastAppliedRenderW = g2WantW;\n"
+                "            g2OverdriveLastAppliedRenderH = g2WantH;\n"
+                "            g2OverdriveApplyingDlssScale = true;\n"
+                "            OnResize( INT2( g2OverdriveDisplayW, g2OverdriveDisplayH ) );\n"
+                "            g2OverdriveApplyingDlssScale = false;\n"
+                "        }\n"
+                "    }\n"
+            )
+            ret_matches = list(re.finditer(r"return\s+XR_SUCCESS\s*;", body_after))
+            if ret_matches:
+                rpos = ret_matches[-1].start()
+                body_after = body_after[:rpos] + live_scale_snippet + "    " + body_after[rpos:]
+            else:
+                body_after = body_after + live_scale_snippet
+
             new_body = body_before + submit_snippet + body_after
             text = text[: open_b + 1] + new_body + text[close_b:]
-            print("  [Hook 4/4] Patched D3D11GraphicsEngine::Present() with non-returning SwapChain->Present bypass")
+            print("  [Hook 4-5/5] Patched D3D11GraphicsEngine::Present() with SwapChain bypass + live F5 DLSS resolution sync")
         else:
             errors.append("Anchor not found inside D3D11GraphicsEngine::Present()")
     else:

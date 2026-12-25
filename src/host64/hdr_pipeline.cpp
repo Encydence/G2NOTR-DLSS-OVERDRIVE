@@ -19,7 +19,7 @@ cbuffer HdrMasterCB : register(b0)
     uint  g_Width;
     uint  g_Height;
     uint  g_OutputMode;        // 0 = SDR, 1 = scRGB FP16, 2 = HDR10 PQ
-    uint  g_ToneMapper;        // 0 = Passthrough, 1 = ACES HDR, 2 = Neutral HDR, 3 = Reinhard Peak
+    uint  g_ToneMapper;        // 0 = ACES HDR, 1 = Neutral HDR
 
     float g_PeakNits;
     float g_MinNits;
@@ -56,6 +56,18 @@ float3 Rec709ToRec2020(float3 c)
     return mul(mat, c);
 }
 
+// ACES RRT/ODT Rec.709 D65 <-> AP1 working space matrices
+static const float3x3 kAcesInputMat = float3x3(
+    0.59719, 0.35458, 0.04823,
+    0.07600, 0.90834, 0.01566,
+    0.02840, 0.13383, 0.83777
+);
+static const float3x3 kAcesOutputMat = float3x3(
+     1.60475, -0.53108, -0.07367,
+    -0.10208,  1.10813, -0.00605,
+    -0.00327, -0.07276,  1.07602
+);
+
 float3 SrgbToLinear(float3 c)
 {
     c = max(c, 0.0);
@@ -88,71 +100,73 @@ float3 LinearNitsToPQ(float3 nits)
     return pow(saturate(num / den), m2);
 }
 
-// Smooth inverse-Reinhard highlight expansion when source is SDR-clamped
-float3 AutoHdrExpand(float3 linearRgb, float maxRatio)
+// Smooth BT.2446-inspired HDR Highlight Expansion for post-tonemap GD3D11 linear input.
+// Keeps shadows and diffuse midtones anchored at PaperWhiteNits while lifting sunlit
+// highlights, sky, waterfall foam, torches, and magic smoothly toward PeakNits.
+float3 ExpandToHdrRange(float3 linearRgb, float maxRatio)
 {
     float lum = dot(linearRgb, kRec709Luma);
-    if (lum <= 0.65)
+    float maxC = max(linearRgb.r, max(linearRgb.g, linearRgb.b));
+    float sig = lerp(lum, maxC, 0.45);
+    if (sig <= 0.22 || maxRatio <= 1.05)
     {
         return linearRgb;
     }
-    float t = saturate((lum - 0.65) / 0.35);
-    float boost = 1.0 + (maxRatio - 1.0) * (t * t * t) * 0.45;
-    return linearRgb * boost;
+
+    float u = saturate((sig - 0.22) / 0.78);
+    // Target slightly above maxRatio at u=1 so the smooth HDR shoulder glides into full PeakNits
+    float peakHeadroom = maxRatio * 1.35;
+    float gain = 1.0 + (peakHeadroom - 1.0) * pow(u, 2.2);
+    return linearRgb * gain;
 }
 
-// Peak-aware HDR ACES Filmic curve (maps linear scene light -> display nits)
+// C1-continuous asymptotic HDR shoulder into [0, maxRatio] (no compression below startKnee)
+float3 ApplySmoothHdrShoulder(float3 v, float maxRatio, float startKneeRatio)
+{
+    float startKnee = startKneeRatio * maxRatio;
+    float d = max(maxRatio - startKnee, 1e-4);
+    float3 rolled = maxRatio - (d * d) / max(v + d - startKnee, d);
+    return (v <= startKnee) ? v : rolled;
+}
+
+// Mode 0: ACES HDR (AP1 filmic color space + subtle shadow richness + smooth peak-aware shoulder)
+// Anchors diffuse white cleanly at paperWhiteNits (never double-crushed!) and rolls speculars to peakNits.
 float3 ToneMapAcesHDR(float3 x, float paperWhiteNits, float peakNits)
 {
-    // Scale scene 1.0 to paper white ratio while preserving extended specular headroom
     float maxRatio = max(peakNits / max(paperWhiteNits, 80.0), 1.0);
-    float3 c = x;
 
-    // Soft shoulder roll-off into [0, maxRatio] with ACES-inspired contrast toe
-    float lum = max(dot(c, kRec709Luma), 1e-6);
-    float a = 2.51;
-    float b = 0.03;
-    float k = 2.43;
-    float d = 0.59;
-    float e = 0.14;
+    // Transform Rec.709 -> ACES AP1 for authentic filmic highlight desaturation on fire/sky/sun
+    float3 ap1 = max(mul(kAcesInputMat, x), 0.0);
 
-    // Blend filmic midtone curve with extended peak luminance shoulder
-    float filmicLum = (lum * (a * lum + b)) / (lum * (k * lum + d) + e);
-    float hdrShoulder = (lum * (1.0 + lum / (maxRatio * maxRatio))) / (1.0 + lum / maxRatio);
-    float blend = saturate((lum - 0.5) / 1.5);
-    float targetLum = lerp(filmicLum, min(hdrShoulder, maxRatio), blend);
+    // Subtle filmic S-curve toe around 18% grey (deepens Gothic shadows without darkening midtones)
+    ap1 = 0.18 * pow(max(ap1 / 0.18, 1e-6), 1.06);
 
-    float3 mapped = c * (targetLum / lum);
-    return min(mapped, maxRatio) * paperWhiteNits;
+    // Per-channel smooth HDR shoulder in AP1 -> naturally desaturates extreme peaks toward warm white
+    ap1 = ApplySmoothHdrShoulder(ap1, maxRatio, 0.68);
+
+    float3 outRec709 = max(mul(kAcesOutputMat, ap1), 0.0);
+    return min(outRec709, maxRatio) * paperWhiteNits;
 }
 
-// Hue-preserving Neutral HDR highlight roll-off (ideal for Gothic 2 torches, magic, sky)
+// Mode 1: Neutral HDR (Khronos / BT.2446 hue-preserving neutral highlight roll-off)
+// Preserves original Gothic 2 shadows, midtones, and colors 1:1 while rolling peaks cleanly into peakNits.
 float3 ToneMapNeutralHDR(float3 x, float paperWhiteNits, float peakNits)
 {
     float maxRatio = max(peakNits / max(paperWhiteNits, 80.0), 1.0);
-    float startCompression = 0.80 * maxRatio;
+    float startCompression = 0.72 * maxRatio;
     float peak = max(x.r, max(x.g, x.b));
     if (peak <= startCompression)
     {
         return x * paperWhiteNits;
     }
-    float d = maxRatio - startCompression;
+    float d = max(maxRatio - startCompression, 1e-4);
     float newPeak = maxRatio - (d * d) / (peak + d - startCompression);
     float3 compressed = x * (newPeak / max(peak, 1e-6));
 
-    // Gentle highlight desaturation toward white at extreme peaks
-    float g = 1.0 - 1.0 / (0.15 * (peak - newPeak) + 1.0);
-    float3 outLinear = lerp(compressed, float3(newPeak, newPeak, newPeak), g * 0.35);
+    // Very gentle highlight desaturation only at extreme speculars
+    float g = 1.0 - 1.0 / (0.12 * (peak - newPeak) + 1.0);
+    float3 outLinear = lerp(compressed, float3(newPeak, newPeak, newPeak), g * 0.25);
     return outLinear * paperWhiteNits;
-}
-
-// Extended Luminance Reinhard roll-off calibrated to display peak nits
-float3 ToneMapReinhardPeak(float3 x, float paperWhiteNits, float peakNits)
-{
-    float maxRatio = max(peakNits / max(paperWhiteNits, 80.0), 1.0);
-    float lum = max(dot(x, kRec709Luma), 1e-6);
-    float newLum = (lum * (1.0 + lum / (maxRatio * maxRatio))) / (1.0 + lum);
-    return min(x * (newLum / lum), maxRatio) * paperWhiteNits;
 }
 
 // Encode linear Rec.709 nits into active SwapChain format
@@ -202,37 +216,34 @@ void CSMain(uint3 dtid : SV_DispatchThreadID)
     }
 
     float3 scene = max(g_SceneColor.Load(sceneCoord).rgb, 0.0);
-
-    // Optional Auto-HDR highlight expansion if GD3D11 provided SDR-clamped input
     float maxRatio = max(g_PeakNits / max(g_PaperWhiteNits, 80.0), 1.0);
-    if (g_InputIsLinearHdr == 0 && g_EnableAutoHdrExpand != 0 && g_OutputMode != 0)
-    {
-        scene = AutoHdrExpand(scene, maxRatio);
-    }
 
-    // Apply Exposure, Contrast (around 18% mid-grey), and Luminance-Preserving Saturation
+    // Apply Exposure, Contrast (around 18% mid-grey), and Luminance-Preserving Saturation first
     scene *= g_ExposureScale;
     scene = max(0.18 * pow(max(scene / 0.18, 1e-6), g_Contrast), 0.0);
     float luma = dot(scene, kRec709Luma);
     scene = max(lerp(float3(luma, luma, luma), scene, g_Saturation), 0.0);
 
-    // Map linear scene light -> linear Rec.709 nits
-    float3 sceneNits;
-    if (g_ToneMapper == 0)
+    // Expand post-tonemap linear input into full display HDR luminance range when HDR output is active
+    if (g_InputIsLinearHdr == 0 && g_EnableAutoHdrExpand != 0 && g_OutputMode != 0)
     {
-        sceneNits = min(scene * g_PaperWhiteNits, g_PeakNits);
+        scene = ExpandToHdrRange(scene, maxRatio);
     }
-    else if (g_ToneMapper == 1)
+
+    // Map linear scene light -> linear Rec.709 nits (only 2 curated HDR tone mappers)
+    float3 sceneNits;
+    if (g_OutputMode == 0 && g_InputIsLinearHdr == 0)
+    {
+        // SDR mode with already-tonemapped input: avoid double tonemapping
+        sceneNits = saturate(scene) * g_PaperWhiteNits;
+    }
+    else if (g_ToneMapper == 0)
     {
         sceneNits = ToneMapAcesHDR(scene, g_PaperWhiteNits, g_PeakNits);
     }
-    else if (g_ToneMapper == 2)
-    {
-        sceneNits = ToneMapNeutralHDR(scene, g_PaperWhiteNits, g_PeakNits);
-    }
     else
     {
-        sceneNits = ToneMapReinhardPeak(scene, g_PaperWhiteNits, g_PeakNits);
+        sceneNits = ToneMapNeutralHDR(scene, g_PaperWhiteNits, g_PeakNits);
     }
 
     // Write HUD-less mastered output for DLSS Frame Generation
