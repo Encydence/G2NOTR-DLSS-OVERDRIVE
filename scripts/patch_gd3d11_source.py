@@ -176,15 +176,9 @@ def patch_graphics_engine_base(gd3d11_root: Path) -> list[str]:
     )
     text, jitter_count = re.subn(proj_pattern, proj_replacement, text)
     if jitter_count > 0:
-        print(f"  [Hook 1b/6] Patched {jitter_count} 3D projection uploads -> Halton(2,3) DLSS Jitter")
+        print(f"  [Hook 1b/5] Patched {jitter_count} 3D projection uploads -> Halton(2,3) DLSS Jitter")
     else:
-        print("  [Hook 1b/6] Note: No 'const XMFLOAT4X4& proj = Engine::GAPI->GetProjectionMatrix();' anchors found.")
-
-    # Hook 1c: Route RSSetViewports through G2DLSSIntegration::SetScaledViewports so ZenGin's
-    # display-space viewports (3840x2160) scale cleanly to DLSS internal render targets (2560x1440 etc.)!
-    vp_pattern = r"([A-Za-z_]\w*(?:::[A-Za-z_]\w*)*(?:\s*\(\s*\))?(?:\s*(?:\.|->)\s*[A-Za-z_]\w*(?:\s*\(\s*\))?)*)\s*->\s*RSSetViewports\s*\("
-    text, vp_count = re.subn(vp_pattern, r"G2DLSSIntegration::SetScaledViewports( \1, ", text)
-    print(f"  [Hook 1c/6] Routed {vp_count} RSSetViewports calls in D3D11GraphicsEngineBase.cpp -> DLSS Scaled Viewport")
+        print("  [Hook 1b/5] Note: No 'const XMFLOAT4X4& proj = Engine::GAPI->GetProjectionMatrix();' anchors found.")
 
     write_text(base_cpp, text)
     return errors
@@ -233,10 +227,12 @@ def patch_graphics_engine(gd3d11_root: Path) -> list[str]:
             )
 
         scale_snippet = (
-            "\n    // --- G2NOTR-DLSS-OVERDRIVE: Init/Resize Bridge at Display Output Size & Apply DLSS Internal Scale ---\n"
+            "\n    // --- G2NOTR-DLSS-OVERDRIVE: Keep bbres at True Display Size (4K) & Scale Resolution for DLSS SR ---\n"
+            "    // Executed right BEFORE zCView::SetWindowMode so ZenGin camera, 2D HUD, GBuffer, Depth, HBAO+,\n"
+            "    // HDR, and SMAA all render natively at the exact DLSS internal render resolution without cropping!\n"
             "    {\n"
-            "        uint32_t g2OutW = static_cast<uint32_t>(g2OverdriveDisplayW >= 64 ? g2OverdriveDisplayW : Resolution.x);\n"
-            "        uint32_t g2OutH = static_cast<uint32_t>(g2OverdriveDisplayH >= 64 ? g2OverdriveDisplayH : Resolution.y);\n"
+            "        uint32_t g2OutW = static_cast<uint32_t>(g2OverdriveDisplayW >= 64 ? g2OverdriveDisplayW : bbres.x);\n"
+            "        uint32_t g2OutH = static_cast<uint32_t>(g2OverdriveDisplayH >= 64 ? g2OverdriveDisplayH : bbres.y);\n"
             "        if ( SwapChain ) {\n"
             "            DXGI_SWAP_CHAIN_DESC g2ScDesc{};\n"
             "            if ( SUCCEEDED( SwapChain->GetDesc( &g2ScDesc ) ) && g2ScDesc.BufferDesc.Width >= 64 && g2ScDesc.BufferDesc.Height >= 64 ) {\n"
@@ -245,6 +241,10 @@ def patch_graphics_engine(gd3d11_root: Path) -> list[str]:
             "                g2OverdriveDisplayW = static_cast<int>(g2OutW);\n"
             "                g2OverdriveDisplayH = static_cast<int>(g2OutH);\n"
             "            }\n"
+            "        }\n"
+            "        if ( g2OutW >= 64 && g2OutH >= 64 ) {\n"
+            "            bbres.x = static_cast<int>(g2OutW);\n"
+            "            bbres.y = static_cast<int>(g2OutH);\n"
             "        }\n"
             "        if ( GetDevice().Get() && GetContext().Get() && OutputWindow && g2OutW >= 64 && g2OutH >= 64 ) {\n"
             "            auto& g2dlss = G2DLSSIntegration::Instance();\n"
@@ -263,37 +263,55 @@ def patch_graphics_engine(gd3d11_root: Path) -> list[str]:
             "    }\n"
         )
 
-        # Inject right BEFORE DepthStencilBuffer & HDRBackBuffer allocation (AFTER SwapChain creation!)
-        dsb_anchor = re.search(r"([ \t]*//[ \t]*Recreate DepthStencilBuffer)", body)
-        if not dsb_anchor:
-            dsb_anchor = re.search(r"([ \t]*DepthStencilBuffer\s*=\s*std::make_unique<RenderToDepthStencilBuffer>)", body)
-
-        if dsb_anchor:
-            new_body = capture_snippet + body[: dsb_anchor.start()] + scale_snippet + body[dsb_anchor.start() :]
+        # Inject right AFTER `INT2 bbres = GetBackbufferResolution();` and BEFORE `zCView::SetWindowMode(`!
+        bbres_anchor = re.search(r"([ \t]*INT2\s+bbres\s*=\s*GetBackbufferResolution\s*\(\s*\)\s*;)", body)
+        if bbres_anchor:
+            new_body = capture_snippet + body[: bbres_anchor.end()] + scale_snippet + body[bbres_anchor.end() :]
             text = text[: open_b + 1] + new_body + text[close_b:]
-            print("  [Hook 2/5] Patched D3D11GraphicsEngine::OnResize -> True DLSS Internal Resolution Scaling")
+            print("  [Hook 2/5] Patched D3D11GraphicsEngine::OnResize -> Pre-SetWindowMode True DLSS Resolution Scaling")
         else:
-            ret_matches = list(re.finditer(r"return\s+XR_SUCCESS\s*;", body))
-            if ret_matches:
-                pos = ret_matches[-1].start()
-                new_body = capture_snippet + body[:pos] + scale_snippet + "    " + body[pos:]
+            dsb_anchor = re.search(r"([ \t]*//[ \t]*Recreate DepthStencilBuffer)", body)
+            if dsb_anchor:
+                new_body = capture_snippet + body[: dsb_anchor.start()] + scale_snippet + body[dsb_anchor.start() :]
+                text = text[: open_b + 1] + new_body + text[close_b:]
+                print("  [Hook 2/5] Patched D3D11GraphicsEngine::OnResize (DepthStencilBuffer fallback)")
             else:
-                new_body = capture_snippet + body + scale_snippet
-            text = text[: open_b + 1] + new_body + text[close_b:]
-            print("  [Hook 2/5] Patched D3D11GraphicsEngine::OnResize (end-of-function fallback)")
+                errors.append("Anchor not found inside D3D11GraphicsEngine::OnResize")
     else:
         print("  [Hook 2/5] Note: D3D11GraphicsEngine::OnResize not found; lazy init in Present() will handle initialization.")
 
-    # Hook 3: D3D11GraphicsEngine::OnStartWorldRendering -> OnBeginFrame + mark 3D world active
+    # Hook 3: D3D11GraphicsEngine::OnStartWorldRendering -> OnBeginFrame + preserve real 3D Depth before UI clear!
     start_span = extract_function_span(text, r"D3D11GraphicsEngine::OnStartWorldRendering\s*\([^)]*\)")
     if start_span:
-        open_b, _ = start_span
-        inject = (
+        open_b, close_b = start_span
+        start_body = text[open_b + 1 : close_b]
+        inject_top = (
             "\n    g2OverdriveWorldRenderedThisFrame = true;\n"
             "    G2DLSSIntegration::Instance().OnBeginFrame();\n"
         )
-        text = text[: open_b + 1] + inject + text[open_b + 1 :]
-        print("  [Hook 3/5] Patched D3D11GraphicsEngine::OnStartWorldRendering -> OnBeginFrame()")
+        # CRITICAL: Right before GD3D11 clears DepthStencilBuffer to 0.0 for UI rendering (line ~2673),
+        # snapshot the pristine 3D scene depth into DepthStencilBufferCopy so DLSS/DLAA/FG get REAL 3D depth
+        # instead of an all-zero cleared buffer!
+        clear_depth_match = re.search(
+            r"([ \t]*GetContext\s*\(\s*\)\s*->\s*ClearDepthStencilView\s*\(\s*DepthStencilBuffer->GetDepthStencilView\s*\(\s*\)\.Get\s*\(\s*\)\s*,)",
+            start_body,
+        )
+        if clear_depth_match:
+            snap_snippet = (
+                "\n    // --- G2NOTR-DLSS-OVERDRIVE: Snapshot pristine 3D scene depth BEFORE UI depth clear! ---\n"
+                "    CopyDepthStencil();\n"
+            )
+            start_body = (
+                inject_top
+                + start_body[: clear_depth_match.start()]
+                + snap_snippet
+                + start_body[clear_depth_match.start() :]
+            )
+            print("  [Hook 3/5] Patched OnStartWorldRendering -> OnBeginFrame() + Pre-UI CopyDepthStencil() snapshot!")
+        else:
+            start_body = inject_top + start_body
+            print("  [Hook 3/5] Patched OnStartWorldRendering -> OnBeginFrame() (ClearDepthStencilView anchor not found)")
+        text = text[: open_b + 1] + start_body + text[close_b:]
     else:
         errors.append("Anchor not found: D3D11GraphicsEngine::OnStartWorldRendering")
 
@@ -379,7 +397,15 @@ def patch_graphics_engine(gd3d11_root: Path) -> list[str]:
                 "            if ( !colorTex ) {\n"
                 "                SwapChain->GetBuffer( 0, IID_PPV_ARGS( &colorTex ) );\n"
                 "            }\n"
-                "            auto depthTex = g2ExtractTex2D( DepthStencilBuffer->GetDepthStencilView().Get() );\n"
+                "            // Use DepthStencilBufferCopy (captured right before GD3D11 clears DepthStencilBuffer for UI)\n"
+                "            // so DLSS, DLAA, and DLSS-FG receive the pristine 3D scene depth buffer instead of zeros!\n"
+                "            Microsoft::WRL::ComPtr<ID3D11Texture2D> depthTex;\n"
+                "            if ( worldRendered && DepthStencilBufferCopy ) {\n"
+                "                depthTex = g2ExtractTex2D( DepthStencilBufferCopy->GetShaderResView().Get() );\n"
+                "            }\n"
+                "            if ( !depthTex ) {\n"
+                "                depthTex = g2ExtractTex2D( DepthStencilBuffer->GetDepthStencilView().Get() );\n"
+                "            }\n"
                 "            if ( colorTex && depthTex ) {\n"
                 "                if ( !worldRendered ) {\n"
                 "                    g2dlss.OnBeginFrame();\n"
@@ -473,11 +499,6 @@ def patch_graphics_engine(gd3d11_root: Path) -> list[str]:
             errors.append("Anchor not found inside D3D11GraphicsEngine::Present()")
     else:
         errors.append("Anchor not found: D3D11GraphicsEngine::Present")
-
-    # Hook 6: Route RSSetViewports in D3D11GraphicsEngine.cpp through G2DLSSIntegration::SetScaledViewports
-    vp_pattern = r"([A-Za-z_]\w*(?:::[A-Za-z_]\w*)*(?:\s*\(\s*\))?(?:\s*(?:\.|->)\s*[A-Za-z_]\w*(?:\s*\(\s*\))?)*)\s*->\s*RSSetViewports\s*\("
-    text, vp_count = re.subn(vp_pattern, r"G2DLSSIntegration::SetScaledViewports( \1, ", text)
-    print(f"  [Hook 6/6] Routed {vp_count} RSSetViewports calls in D3D11GraphicsEngine.cpp -> DLSS Scaled Viewport")
 
     write_text(eng_cpp, text)
     return errors

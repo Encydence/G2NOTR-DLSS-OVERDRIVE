@@ -647,10 +647,28 @@ bool D3D12Renderer::Configure(
         return false;
     }
 
+    // NVIDIA Streamline DLSS Frame Generation (sl.dlss_g) does not generate frames on
+    // scRGB FP16 SwapChains; automatically route HDR + FG to HDR10 PQ (10-bit Rec.2020)
+    // so the user gets full 1200-nit Native HDR AND full 2x-6x Frame Generation!
+    auto resolveSwapHdrMode = [&](const ipc::ModSettingsBlock& s) -> ipc::HdrOutputMode {
+        auto m = static_cast<ipc::HdrOutputMode>(s.hdr.outputMode);
+        const bool fgOn = (static_cast<ipc::FrameGenMode>(s.frameGenMode) != ipc::FrameGenMode::Off) &&
+                          streamline_.Caps().dlssgSupported;
+        if (m == ipc::HdrOutputMode::scRGB_FP16 && fgOn) {
+            static bool s_loggedScrgbRedirect = false;
+            if (!s_loggedScrgbRedirect) {
+                s_loggedScrgbRedirect = true;
+                G2_LOG_INFO("scRGB FP16 does not support DLSS Frame Generation; routing HDR output to HDR10 PQ (10-bit Rec.2020) while FG is enabled.");
+            }
+            return ipc::HdrOutputMode::HDR10_PQ;
+        }
+        return m;
+    };
+
     if (!CreateOrRecreateSwapChain(
             surfDesc.outputWidth,
             surfDesc.outputHeight,
-            static_cast<ipc::HdrOutputMode>(settings.hdr.outputMode),
+            resolveSwapHdrMode(settings),
             settings.hdr)) {
         outTelemetry.hostStatus = static_cast<uint32_t>(ipc::HostStatus::Error);
         return false;
@@ -716,8 +734,13 @@ bool D3D12Renderer::RenderAndPresent(
         return false;
     }
 
-    // Handle live HDR output mode switch (F6)
-    const auto requestedHdr = static_cast<ipc::HdrOutputMode>(settings.hdr.outputMode);
+    // Handle live HDR output mode switch (F6) and automatic scRGB -> HDR10 PQ routing when FG is enabled
+    ipc::HdrOutputMode requestedHdr = static_cast<ipc::HdrOutputMode>(settings.hdr.outputMode);
+    const bool fgOn = (static_cast<ipc::FrameGenMode>(settings.frameGenMode) != ipc::FrameGenMode::Off) &&
+                      streamline_.Caps().dlssgSupported;
+    if (requestedHdr == ipc::HdrOutputMode::scRGB_FP16 && fgOn) {
+        requestedHdr = ipc::HdrOutputMode::HDR10_PQ;
+    }
     if ((requestedHdr == ipc::HdrOutputMode::Off_SDR && activeHdrMode_ != ipc::HdrOutputMode::Off_SDR) ||
         (requestedHdr != ipc::HdrOutputMode::Off_SDR && monitorSupportsHdr_ && requestedHdr != activeHdrMode_)) {
         CreateOrRecreateSwapChain(outputWidth_, outputHeight_, requestedHdr, settings.hdr);

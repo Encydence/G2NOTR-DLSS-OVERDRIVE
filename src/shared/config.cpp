@@ -81,7 +81,7 @@ bool ConfigManager::Load(const std::wstring& iniPath) {
     s.osdEnabled = ReadIniInt(iniPath_, L"OSD", L"Enabled", 1) != 0 ? 1u : 0u;
     s.osdPinned = ReadIniInt(iniPath_, L"OSD", L"Pinned", 0) != 0 ? 1u : 0u;
 
-    h.outputMode = static_cast<uint32_t>(std::clamp(ReadIniInt(iniPath_, L"HDR", L"OutputMode", 1), 0, 2));
+    h.outputMode = static_cast<uint32_t>(std::clamp(ReadIniInt(iniPath_, L"HDR", L"OutputMode", 2), 0, 2));
     h.toneMapper = static_cast<uint32_t>(std::clamp(ReadIniInt(iniPath_, L"HDR", L"ToneMapper", 0), 0, 1));
     const float rawPeak = ReadIniFloat(iniPath_, L"HDR", L"PeakLuminanceNits", 0.0f);
     h.peakLuminanceNits = (rawPeak <= 1.0f) ? 0.0f : std::clamp(rawPeak, 200.0f, 10000.0f);

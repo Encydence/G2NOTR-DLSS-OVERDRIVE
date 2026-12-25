@@ -96,7 +96,7 @@ struct alignas(8) Float3 {
 };
 
 struct alignas(8) HdrConfigBlock {
-    uint32_t outputMode         = static_cast<uint32_t>(HdrOutputMode::scRGB_FP16);
+    uint32_t outputMode         = static_cast<uint32_t>(HdrOutputMode::HDR10_PQ);
     uint32_t toneMapper         = static_cast<uint32_t>(HdrToneMapper::AcesFilmicHDR);
     float    peakLuminanceNits  = 0.0f;    // 0 = Auto-detect from monitor EDID MaxLuminance
     float    minLuminanceNits   = 0.001f;  // Display black floor (OLED ~0.0005, LCD ~0.05)

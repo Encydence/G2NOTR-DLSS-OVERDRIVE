@@ -406,11 +406,14 @@ void OsdOverlay::RenderMonochromeCard(
             } else {
                 wchar_t badgeBuf[64]{};
                 const bool native1to1 = (renderW == outputW && renderH == outputH);
+                const wchar_t* modelTag = (settings.dlssPreset == static_cast<uint32_t>(ipc::DlssPreset::PresetK) ||
+                                           settings.dlssPreset == static_cast<uint32_t>(ipc::DlssPreset::PresetJ))
+                    ? L"TF" : L"CNN";
                 if (native1to1) {
-                    swprintf_s(badgeBuf, L"DLAA  \u00B7  %up", outputH);
+                    swprintf_s(badgeBuf, L"DLAA (%ls)  \u00B7  %up", modelTag, outputH);
                 } else {
-                    swprintf_s(badgeBuf, L"%ls  \u00B7  %up\u2192%up",
-                        Utf8ToWide(ConfigManager::DlssModeToString(dlssMode)).c_str(), renderH, outputH);
+                    swprintf_s(badgeBuf, L"%ls (%ls)  \u00B7  %up\u2192%up",
+                        Utf8ToWide(ConfigManager::DlssModeToString(dlssMode)).c_str(), modelTag, renderH, outputH);
                 }
                 DrawMonochromeBadge(g, fontBadge, badgeBuf, rightX, row1Y, s, telemetry.dlssActive != 0);
             }
