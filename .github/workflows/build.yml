@@ -41,6 +41,7 @@ jobs:
           Copy-Item build/win32/Release/G2_DLSS_Bridge32.lib dist/
           Copy-Item build/x64/Release/G2_DLSS_Host64.exe dist/
           Copy-Item config/G2NOTR_DLSS_OVERDRIVE.ini dist/
+          Copy-Item scripts/download_streamline.bat dist/
           Copy-Item include/g2_dlss_api.h dist/gd3d11_integration/
           Copy-Item -Recurse gd3d11_integration/* dist/gd3d11_integration/
           Compress-Archive -Path dist/* -DestinationPath G2NOTR-DLSS-OVERDRIVE-core.zip -Force
