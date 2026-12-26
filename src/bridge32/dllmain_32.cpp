@@ -59,6 +59,14 @@ G2DLSS_API BOOL __cdecl G2DLSS_GetTelemetry(G2DLSS_Telemetry* outTelemetry) {
     return g2dlss::bridge32::BridgeCore::Instance().GetTelemetry(outTelemetry) ? TRUE : FALSE;
 }
 
+G2DLSS_API BOOL __cdecl G2DLSS_GetMenuSettings(G2DLSS_MenuSettings* outSettings) {
+    return g2dlss::bridge32::BridgeCore::Instance().GetMenuSettings(outSettings) ? TRUE : FALSE;
+}
+
+G2DLSS_API BOOL __cdecl G2DLSS_ApplyMenuSettings(const G2DLSS_MenuSettings* inSettings) {
+    return g2dlss::bridge32::BridgeCore::Instance().ApplyMenuSettings(inSettings) ? TRUE : FALSE;
+}
+
 G2DLSS_API BOOL __cdecl G2DLSS_IsActive(void) {
     return g2dlss::bridge32::BridgeCore::Instance().IsActive() ? TRUE : FALSE;
 }

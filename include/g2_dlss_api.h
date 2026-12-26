@@ -75,6 +75,28 @@ typedef struct G2DLSS_Telemetry {
     float    uiBrightnessNits;
 } G2DLSS_Telemetry;
 
+// Live settings structure shared between Gothic 2's native "Options -> DLSS Overdrive" menu
+// and G2_DLSS_Bridge32.dll (automatically synced to G2_DLSS_Host64.exe & persisted to INI).
+typedef struct G2DLSS_MenuSettings {
+    uint32_t dlssEnabled;        // 0 = Off, 1 = On
+    uint32_t dlssPresetMode;     // 1=DLAA, 2=Quality, 3=Balanced, 4=Performance, 5=Ultra Performance
+    uint32_t fgEnabled;          // 0 = Off, 1 = On
+    uint32_t fgMultiplier;       // 2..6 (clamped to maxFgMultiplier)
+    uint32_t reflexMode;         // 0=Off (only when fgEnabled==0), 1=On, 2=On+Boost
+    uint32_t hdrEnabled;         // 0 = Off (SDR), 1 = On
+    float    peakBrightnessNits; // 0..2000 nits (default 1000)
+    float    gameBrightnessNits; // 0..2000 nits (default 200; drives PaperWhite & UI brightness)
+    uint32_t hdrColorSpace;      // 0 = HDR10 (PQ), 1 = scRGB
+    uint32_t hdrToneMapper;      // 0 = ACES HDR, 1 = Neutral HDR
+
+    // Read-only hardware capabilities populated by G2DLSS_GetMenuSettings
+    uint32_t maxFgMultiplier;    // 2 on RTX 40, up to 6 on RTX 50
+    uint32_t dlssSupported;
+    uint32_t fgSupported;
+    uint32_t hdrSupported;
+    float    edidPeakNits;
+} G2DLSS_MenuSettings;
+
 G2DLSS_API BOOL __cdecl G2DLSS_Initialize(
     ID3D11Device* device,
     ID3D11DeviceContext* context,
@@ -108,6 +130,10 @@ G2DLSS_API void __cdecl G2DLSS_ApplyProjectionJitter(
 G2DLSS_API BOOL __cdecl G2DLSS_SubmitFrame(const G2DLSS_FrameSubmitInfo* info);
 
 G2DLSS_API BOOL __cdecl G2DLSS_GetTelemetry(G2DLSS_Telemetry* outTelemetry);
+
+G2DLSS_API BOOL __cdecl G2DLSS_GetMenuSettings(G2DLSS_MenuSettings* outSettings);
+
+G2DLSS_API BOOL __cdecl G2DLSS_ApplyMenuSettings(const G2DLSS_MenuSettings* inSettings);
 
 G2DLSS_API BOOL __cdecl G2DLSS_IsActive(void);
 

@@ -1,5 +1,4 @@
 #include "host64/d3d12_renderer.h"
-#include "host64/osd_overlay.h"
 #include "shared/config.h"
 #include "shared/ipc_names.h"
 #include "shared/ipc_protocol.h"
@@ -86,16 +85,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
 
     g2dlss::host64::D3D12Renderer renderer;
-    g2dlss::host64::OsdOverlay osd;
 
     const auto& cfg = g2dlss::ConfigManager::Instance().Get();
     renderer.Initialize(hostDir, cfg.streamlineDir);
-    osd.Initialize();
 
     shm->telemetry.hostStatus = static_cast<uint32_t>(g2dlss::ipc::HostStatus::Ready);
     SetEvent(hostEvt);
 
-    uint32_t lastConfigRev = shm->configRevision;
     bool running = true;
 
     while (running) {
@@ -117,18 +113,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             break;
         }
 
-        if (shm->configRevision != lastConfigRev) {
-            lastConfigRev = shm->configRevision;
-            osd.NotifySettingsChanged(shm->toastMessage);
-        }
-
         const auto cmd = static_cast<g2dlss::ipc::HostCommand>(shm->command);
         bool ackSentEarly = false;
         switch (cmd) {
             case g2dlss::ipc::HostCommand::Configure:
                 renderer.Configure(sessionPrefix, shm->surface, shm->settings, shm->telemetry);
-                osd.AttachOwner(renderer.GetPresentHwnd());
-                osd.NotifySettingsChanged();
                 break;
 
             case g2dlss::ipc::HostCommand::BeginFrame:
@@ -145,11 +134,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                 const auto     cameraSnap      = shm->camera;
                 const auto     settingsSnap    = shm->settings;
                 const bool     focusedSnap     = (shm->gameFocused != 0);
-                const HWND     gameHwndSnap    = reinterpret_cast<HWND>(static_cast<uintptr_t>(shm->surface.gameHwnd));
-                const uint32_t renderWSnap     = shm->surface.renderWidth;
-                const uint32_t renderHSnap     = shm->surface.renderHeight;
-                const uint32_t outputWSnap     = shm->surface.outputWidth;
-                const uint32_t outputHSnap     = shm->surface.outputHeight;
 
                 shm->ackSeq = shm->commandSeq;
                 SetEvent(hostEvt);
@@ -162,15 +146,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                     settingsSnap,
                     focusedSnap,
                     shm->telemetry);
-                osd.Update(
-                    gameHwndSnap,
-                    settingsSnap,
-                    shm->telemetry,
-                    renderWSnap,
-                    renderHSnap,
-                    outputWSnap,
-                    outputHSnap,
-                    focusedSnap);
                 break;
             }
 
@@ -189,7 +164,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         }
     }
 
-    osd.Shutdown();
     renderer.Shutdown();
 
     CloseHandle(clientEvt);

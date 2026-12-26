@@ -100,10 +100,10 @@ struct alignas(8) Float3 {
 struct alignas(8) HdrConfigBlock {
     uint32_t outputMode         = static_cast<uint32_t>(HdrOutputMode::HDR10_PQ);
     uint32_t toneMapper         = static_cast<uint32_t>(HdrToneMapper::AcesFilmicHDR);
-    float    peakLuminanceNits  = 0.0f;    // 0 = Auto-detect from monitor EDID MaxLuminance
+    float    peakLuminanceNits  = 1000.0f; // Peak luminance in nits [0..2000], default 1000
     float    minLuminanceNits   = 0.001f;  // Display black floor (OLED ~0.0005, LCD ~0.05)
-    float    paperWhiteNits     = 205.0f;  // Diffuse SDR white in HDR (nits)
-    float    uiBrightnessNits   = 205.0f;  // Gothic 2 HUD/menus/dialog text brightness (nits)
+    float    paperWhiteNits     = 200.0f;  // Diffuse SDR white / Game Brightness in HDR [0..2000], default 200
+    float    uiBrightnessNits   = 200.0f;  // Gothic 2 HUD/menus/dialog text brightness (tracks Game Brightness)
     float    exposureBiasEV     = 0.0f;    // Scene exposure trim in EV stops (-3..+3)
     float    saturation         = 1.08f;   // Subtle HDR gamut vibrancy
     float    contrast           = 1.04f;   // Crisp HDR midtone contrast
@@ -125,7 +125,7 @@ struct alignas(8) ModSettingsBlock {
 
     uint32_t vsyncEnabled        = 0;      // Prefer G-Sync + driver V-Sync when using FG
     uint32_t allowTearing        = 1;
-    uint32_t osdEnabled          = 1;
+    uint32_t osdEnabled          = 0;      // OSD removed; all controls live inside Gothic 2 Options -> DLSS Overdrive
     uint32_t osdPinned           = 0;
 
     HdrConfigBlock hdr{};

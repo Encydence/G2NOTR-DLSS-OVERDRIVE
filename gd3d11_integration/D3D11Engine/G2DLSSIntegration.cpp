@@ -81,9 +81,11 @@ bool G2DLSSIntegration::LoadBridgeDll() {
     fnResize_ = reinterpret_cast<PFN_Resize>(GetProcAddress(bridgeDll_, "G2DLSS_Resize"));
     fnBegin_  = reinterpret_cast<PFN_Begin>(GetProcAddress(bridgeDll_, "G2DLSS_BeginFrame"));
     fnJitter_ = reinterpret_cast<PFN_Jitter>(GetProcAddress(bridgeDll_, "G2DLSS_ApplyProjectionJitter"));
-    fnSubmit_ = reinterpret_cast<PFN_Submit>(GetProcAddress(bridgeDll_, "G2DLSS_SubmitFrame"));
-    fnTelem_  = reinterpret_cast<PFN_Telem>(GetProcAddress(bridgeDll_, "G2DLSS_GetTelemetry"));
-    fnActive_ = reinterpret_cast<PFN_Active>(GetProcAddress(bridgeDll_, "G2DLSS_IsActive"));
+    fnSubmit_    = reinterpret_cast<PFN_Submit>(GetProcAddress(bridgeDll_, "G2DLSS_SubmitFrame"));
+    fnTelem_     = reinterpret_cast<PFN_Telem>(GetProcAddress(bridgeDll_, "G2DLSS_GetTelemetry"));
+    fnGetMenu_   = reinterpret_cast<PFN_GetMenu>(GetProcAddress(bridgeDll_, "G2DLSS_GetMenuSettings"));
+    fnApplyMenu_ = reinterpret_cast<PFN_ApplyMenu>(GetProcAddress(bridgeDll_, "G2DLSS_ApplyMenuSettings"));
+    fnActive_    = reinterpret_cast<PFN_Active>(GetProcAddress(bridgeDll_, "G2DLSS_IsActive"));
 
     if (!fnInit_ || !fnShut_ || !fnResize_ || !fnBegin_ || !fnSubmit_ || !fnActive_) {
         UnloadBridgeDll();
@@ -104,6 +106,8 @@ void G2DLSSIntegration::UnloadBridgeDll() {
     fnJitter_ = nullptr;
     fnSubmit_ = nullptr;
     fnTelem_ = nullptr;
+    fnGetMenu_ = nullptr;
+    fnApplyMenu_ = nullptr;
     fnActive_ = nullptr;
 }
 
@@ -422,4 +426,26 @@ bool G2DLSSIntegration::QueryTelemetry(G2DLSS_Telemetry& outTelemetry) const {
         return false;
     }
     return fnTelem_(&outTelemetry) != FALSE;
+}
+
+bool G2DLSSIntegration::GetMenuSettings(G2DLSS_MenuSettings& outSettings) const {
+    if (!fnGetMenu_) {
+        return false;
+    }
+    return fnGetMenu_(&outSettings) != FALSE;
+}
+
+bool G2DLSSIntegration::ApplyMenuSettings(const G2DLSS_MenuSettings& inSettings) {
+    if (!fnApplyMenu_) {
+        return false;
+    }
+    const bool ok = fnApplyMenu_(&inSettings) != FALSE;
+    if (ok) {
+        G2DLSS_Telemetry t{};
+        if (QueryTelemetry(t) && t.renderWidth >= 64 && t.renderHeight >= 64) {
+            renderWidth_ = t.renderWidth;
+            renderHeight_ = t.renderHeight;
+        }
+    }
+    return ok;
 }

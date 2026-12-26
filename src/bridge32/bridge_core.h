@@ -4,7 +4,6 @@
 #include "bridge32/d3d11_motion_vectors.h"
 #include "bridge32/d3d11_shared_ring.h"
 #include "bridge32/host_launcher.h"
-#include "bridge32/hotkeys_32.h"
 #include "shared/ipc_protocol.h"
 
 #include <d3d11_4.h>
@@ -41,6 +40,8 @@ public:
 
     bool SubmitFrame(const G2DLSS_FrameSubmitInfo* info);
     bool GetTelemetry(G2DLSS_Telemetry* outTelemetry) const;
+    bool GetMenuSettings(G2DLSS_MenuSettings* outSettings) const;
+    bool ApplyMenuSettings(const G2DLSS_MenuSettings* inSettings);
     bool IsActive() const;
 
 private:
@@ -61,7 +62,9 @@ private:
     HostLauncher host_;
     D3D11SharedRing sharedRing_;
     D3D11MotionVectorPass motionVectorPass_;
-    HotkeyController hotkeys_;
+
+    uint32_t lastActiveDlssPreset_ = static_cast<uint32_t>(ipc::DlssMode::Quality);
+    uint32_t lastHdrColorSpace_ = 0; // 0 = HDR10 (PQ), 1 = scRGB
 
     uint32_t outputWidth_ = 0;
     uint32_t outputHeight_ = 0;

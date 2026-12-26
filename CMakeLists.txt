@@ -47,8 +47,6 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 4)
         src/bridge32/d3d11_motion_vectors.h
         src/bridge32/host_launcher.cpp
         src/bridge32/host_launcher.h
-        src/bridge32/hotkeys_32.cpp
-        src/bridge32/hotkeys_32.h
         src/bridge32/g2_dlss_bridge32.def
     )
 
@@ -97,8 +95,6 @@ elseif(CMAKE_SIZEOF_VOID_P EQUAL 8)
         src/host64/hdr_pipeline.h
         src/host64/d3d12_renderer.cpp
         src/host64/d3d12_renderer.h
-        src/host64/osd_overlay.cpp
-        src/host64/osd_overlay.h
     )
 
     target_include_directories(G2_DLSS_Host64 PRIVATE
@@ -133,8 +129,6 @@ elseif(CMAKE_SIZEOF_VOID_P EQUAL 8)
         d3dcompiler
         dxguid
         user32
-        gdi32
-        gdiplus
         shell32
         advapi32
     )

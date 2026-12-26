@@ -19,6 +19,7 @@
 
 struct G2DLSS_FrameSubmitInfo;
 struct G2DLSS_Telemetry;
+struct G2DLSS_MenuSettings;
 
 class G2DLSSIntegration {
 public:
@@ -88,8 +89,12 @@ public:
         bool inputIsLinearHdr = true,
         bool resetHistory = false);
 
-    // Query live FPS / FG / Latency / HDR telemetry for GD3D11's Ctrl+F11 menu
+    // Query live FPS / FG / Latency / HDR telemetry
     bool QueryTelemetry(G2DLSS_Telemetry& outTelemetry) const;
+
+    // Native Gothic 2 "Options -> DLSS Overdrive" menu settings bridge
+    bool GetMenuSettings(G2DLSS_MenuSettings& outSettings) const;
+    bool ApplyMenuSettings(const G2DLSS_MenuSettings& inSettings);
 
 private:
     G2DLSSIntegration() = default;
@@ -105,18 +110,22 @@ private:
     using PFN_Begin   = BOOL(__cdecl*)(uint64_t, uint32_t*, uint32_t*, float*, float*);
     using PFN_Jitter  = void(__cdecl*)(float*, uint32_t, uint32_t);
     using PFN_Submit  = BOOL(__cdecl*)(const G2DLSS_FrameSubmitInfo*);
-    using PFN_Telem   = BOOL(__cdecl*)(G2DLSS_Telemetry*);
-    using PFN_Active  = BOOL(__cdecl*)(void);
+    using PFN_Telem      = BOOL(__cdecl*)(G2DLSS_Telemetry*);
+    using PFN_GetMenu    = BOOL(__cdecl*)(G2DLSS_MenuSettings*);
+    using PFN_ApplyMenu  = BOOL(__cdecl*)(const G2DLSS_MenuSettings*);
+    using PFN_Active     = BOOL(__cdecl*)(void);
 
     HMODULE bridgeDll_ = nullptr;
-    PFN_Init   fnInit_   = nullptr;
-    PFN_Shut   fnShut_   = nullptr;
-    PFN_Resize fnResize_ = nullptr;
-    PFN_Begin  fnBegin_  = nullptr;
-    PFN_Jitter fnJitter_ = nullptr;
-    PFN_Submit fnSubmit_ = nullptr;
-    PFN_Telem  fnTelem_  = nullptr;
-    PFN_Active fnActive_ = nullptr;
+    PFN_Init      fnInit_      = nullptr;
+    PFN_Shut      fnShut_      = nullptr;
+    PFN_Resize    fnResize_    = nullptr;
+    PFN_Begin     fnBegin_     = nullptr;
+    PFN_Jitter    fnJitter_    = nullptr;
+    PFN_Submit    fnSubmit_    = nullptr;
+    PFN_Telem     fnTelem_     = nullptr;
+    PFN_GetMenu   fnGetMenu_   = nullptr;
+    PFN_ApplyMenu fnApplyMenu_ = nullptr;
+    PFN_Active    fnActive_    = nullptr;
 
     ID3D11Device* device_ = nullptr;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> uiOverlayTex_;

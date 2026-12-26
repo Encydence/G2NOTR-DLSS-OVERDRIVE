@@ -77,6 +77,16 @@ bool BridgeCore::Initialize(
         Logger::Instance().SetMinLevel(LogLevel::Debug);
     }
 
+    // Remember initial active DLSS preset & HDR color space for the in-game Options menu
+    if (cfg.settings.dlssMode >= 1u && cfg.settings.dlssMode <= 5u) {
+        lastActiveDlssPreset_ = cfg.settings.dlssMode;
+    }
+    if (cfg.settings.hdr.outputMode == static_cast<uint32_t>(ipc::HdrOutputMode::scRGB_FP16)) {
+        lastHdrColorSpace_ = 1u;
+    } else if (cfg.settings.hdr.outputMode == static_cast<uint32_t>(ipc::HdrOutputMode::HDR10_PQ)) {
+        lastHdrColorSpace_ = 0u;
+    }
+
     if (!cfg.enableStreamlineHost) {
         G2_LOG_INFO("EnableMod=0 in G2NOTR_DLSS_OVERDRIVE.ini; running in passthrough mode.");
         return false;
@@ -242,24 +252,6 @@ bool BridgeCore::BeginFrame(
     }
 
     auto* shm = host_.SharedMem();
-    const uint32_t maxFgMult = std::max(2u, shm->telemetry.dlssgMaxGeneratedFrames + 1u);
-    std::string toast;
-
-    if (hotkeys_.Poll(gameHwnd_, maxFgMult, shm->telemetry.displayMaxLuminanceNits, toast)) {
-        ++configRevision_;
-        shm->settings = ConfigManager::Instance().Get().settings;
-        shm->configRevision = configRevision_;
-        std::memset(shm->toastMessage, 0, sizeof(shm->toastMessage));
-        if (!toast.empty()) {
-            strncpy_s(shm->toastMessage, toast.c_str(), _TRUNCATE);
-        }
-
-        math::ComputeDefaultDlssRenderSize(
-            static_cast<ipc::DlssMode>(shm->settings.dlssMode),
-            outputWidth_, outputHeight_,
-            desiredRenderWidth_, desiredRenderHeight_);
-    }
-
     const bool gameFocused = (GetForegroundWindow() == gameHwnd_) && !IsIconic(gameHwnd_);
 
     // Confine mouse cursor ONLY on focus/rect transitions (never call ClipCursor 200x/sec,
@@ -538,6 +530,127 @@ bool BridgeCore::GetTelemetry(G2DLSS_Telemetry* outTelemetry) const {
     outTelemetry->peakLuminanceNits = h.peakLuminanceNits;
     outTelemetry->paperWhiteNits = h.paperWhiteNits;
     outTelemetry->uiBrightnessNits = h.uiBrightnessNits;
+    return true;
+}
+
+bool BridgeCore::GetMenuSettings(G2DLSS_MenuSettings* outSettings) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!outSettings) {
+        return false;
+    }
+    std::memset(outSettings, 0, sizeof(*outSettings));
+
+    const auto& s = ConfigManager::Instance().Get().settings;
+    const auto& h = s.hdr;
+
+    outSettings->dlssEnabled = (s.dlssMode != static_cast<uint32_t>(ipc::DlssMode::Off)) ? 1u : 0u;
+    outSettings->dlssPresetMode = (s.dlssMode >= 1u && s.dlssMode <= 5u) ? s.dlssMode : lastActiveDlssPreset_;
+    outSettings->fgEnabled = (s.frameGenMode != static_cast<uint32_t>(ipc::FrameGenMode::Off)) ? 1u : 0u;
+    outSettings->fgMultiplier = std::clamp(s.frameGenMultiplier, 2u, 6u);
+    outSettings->reflexMode = std::clamp(s.reflexMode, 0u, 2u);
+    if (outSettings->fgEnabled && outSettings->reflexMode == 0u) {
+        outSettings->reflexMode = 1u;
+    }
+
+    outSettings->hdrEnabled = (h.outputMode != static_cast<uint32_t>(ipc::HdrOutputMode::Off_SDR)) ? 1u : 0u;
+    if (h.outputMode == static_cast<uint32_t>(ipc::HdrOutputMode::scRGB_FP16)) {
+        outSettings->hdrColorSpace = 1u;
+    } else if (h.outputMode == static_cast<uint32_t>(ipc::HdrOutputMode::HDR10_PQ)) {
+        outSettings->hdrColorSpace = 0u;
+    } else {
+        outSettings->hdrColorSpace = lastHdrColorSpace_;
+    }
+
+    outSettings->peakBrightnessNits = std::clamp(h.peakLuminanceNits, 0.0f, 2000.0f);
+    outSettings->gameBrightnessNits = std::clamp(h.paperWhiteNits, 0.0f, 2000.0f);
+    outSettings->hdrToneMapper = std::clamp(h.toneMapper, 0u, 1u);
+
+    outSettings->maxFgMultiplier = 2u;
+    outSettings->dlssSupported = 1u;
+    outSettings->fgSupported = 1u;
+    outSettings->hdrSupported = 1u;
+    outSettings->edidPeakNits = 1000.0f;
+
+    if (active_ && host_.SharedMem()) {
+        const auto& t = host_.SharedMem()->telemetry;
+        outSettings->maxFgMultiplier = std::clamp(t.dlssgMaxGeneratedFrames + 1u, 2u, 6u);
+        outSettings->dlssSupported = t.dlssSupported;
+        outSettings->fgSupported = t.dlssgSupported;
+        outSettings->hdrSupported = t.monitorSupportsHdr;
+        outSettings->edidPeakNits = (t.displayMaxLuminanceNits > 100.0f) ? t.displayMaxLuminanceNits : 1000.0f;
+    }
+    return true;
+}
+
+bool BridgeCore::ApplyMenuSettings(const G2DLSS_MenuSettings* inSettings) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!inSettings) {
+        return false;
+    }
+
+    auto& cfgMgr = ConfigManager::Instance();
+    auto& s = cfgMgr.Mutable().settings;
+    auto& h = s.hdr;
+
+    const uint32_t presetMode = std::clamp(inSettings->dlssPresetMode, 1u, 5u);
+    lastActiveDlssPreset_ = presetMode;
+    s.dlssMode = inSettings->dlssEnabled ? presetMode : static_cast<uint32_t>(ipc::DlssMode::Off);
+    s.dlssPreset = static_cast<uint32_t>(ipc::DlssPreset::PresetM);
+
+    const uint32_t maxFg = (active_ && host_.SharedMem())
+        ? std::clamp(host_.SharedMem()->telemetry.dlssgMaxGeneratedFrames + 1u, 2u, 6u)
+        : 6u;
+    s.frameGenMode = inSettings->fgEnabled
+        ? static_cast<uint32_t>(ipc::FrameGenMode::On)
+        : static_cast<uint32_t>(ipc::FrameGenMode::Off);
+    s.frameGenMultiplier = std::clamp(inSettings->fgMultiplier, 2u, maxFg);
+
+    uint32_t reflex = std::clamp(inSettings->reflexMode, 0u, 2u);
+    if (inSettings->fgEnabled && reflex == 0u) {
+        reflex = static_cast<uint32_t>(ipc::ReflexMode::LowLatency);
+    }
+    s.reflexMode = reflex;
+
+    lastHdrColorSpace_ = (inSettings->hdrColorSpace == 1u) ? 1u : 0u;
+    if (!inSettings->hdrEnabled) {
+        h.outputMode = static_cast<uint32_t>(ipc::HdrOutputMode::Off_SDR);
+    } else {
+        h.outputMode = (lastHdrColorSpace_ == 1u)
+            ? static_cast<uint32_t>(ipc::HdrOutputMode::scRGB_FP16)
+            : static_cast<uint32_t>(ipc::HdrOutputMode::HDR10_PQ);
+    }
+
+    h.peakLuminanceNits = std::clamp(inSettings->peakBrightnessNits, 0.0f, 2000.0f);
+    h.paperWhiteNits    = std::clamp(inSettings->gameBrightnessNits, 0.0f, 2000.0f);
+    h.uiBrightnessNits  = h.paperWhiteNits;
+    h.toneMapper        = std::clamp(inSettings->hdrToneMapper, 0u, 1u);
+
+    s.osdEnabled = 0u;
+    s.osdPinned = 0u;
+
+    cfgMgr.Save();
+
+    if (active_ && host_.SharedMem()) {
+        auto* shm = host_.SharedMem();
+        ++configRevision_;
+        shm->settings = s;
+        shm->configRevision = configRevision_;
+
+        math::ComputeDefaultDlssRenderSize(
+            static_cast<ipc::DlssMode>(s.dlssMode),
+            outputWidth_, outputHeight_,
+            desiredRenderWidth_, desiredRenderHeight_);
+    }
+
+    G2_LOG_INFO("[Menu] Applied: DLSS=%s, FG=%s(%ux), Reflex=%s, HDR=%s(%s, Peak=%.0f, Bright=%.0f)",
+        ConfigManager::DlssModeToString(static_cast<ipc::DlssMode>(s.dlssMode)),
+        ConfigManager::FrameGenModeToString(static_cast<ipc::FrameGenMode>(s.frameGenMode)),
+        s.frameGenMultiplier,
+        ConfigManager::ReflexModeToString(static_cast<ipc::ReflexMode>(s.reflexMode)),
+        ConfigManager::HdrOutputModeToString(static_cast<ipc::HdrOutputMode>(h.outputMode)),
+        ConfigManager::HdrToneMapperToString(static_cast<ipc::HdrToneMapper>(h.toneMapper)),
+        h.peakLuminanceNits,
+        h.paperWhiteNits);
     return true;
 }
 

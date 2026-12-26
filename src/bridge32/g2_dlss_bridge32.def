@@ -7,4 +7,6 @@ EXPORTS
     G2DLSS_ApplyProjectionJitter
     G2DLSS_SubmitFrame
     G2DLSS_GetTelemetry
+    G2DLSS_GetMenuSettings
+    G2DLSS_ApplyMenuSettings
     G2DLSS_IsActive

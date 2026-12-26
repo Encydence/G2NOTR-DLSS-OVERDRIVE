@@ -33,6 +33,8 @@ def copy_integration_files(overdrive_root: Path, gd3d11_root: Path) -> None:
         (overdrive_root / "include" / "g2_dlss_api.h", engine_dir / "g2_dlss_api.h"),
         (overdrive_root / "gd3d11_integration" / "D3D11Engine" / "G2DLSSIntegration.h", engine_dir / "G2DLSSIntegration.h"),
         (overdrive_root / "gd3d11_integration" / "D3D11Engine" / "G2DLSSIntegration.cpp", engine_dir / "G2DLSSIntegration.cpp"),
+        (overdrive_root / "gd3d11_integration" / "D3D11Engine" / "G2DLSSMenu.h", engine_dir / "G2DLSSMenu.h"),
+        (overdrive_root / "gd3d11_integration" / "D3D11Engine" / "G2DLSSMenu.cpp", engine_dir / "G2DLSSMenu.cpp"),
     ]
     if shaders_dir.exists():
         copies.append((
@@ -61,9 +63,13 @@ def patch_vcxproj(gd3d11_root: Path) -> None:
         '    <ClCompile Include="G2DLSSIntegration.cpp">\r\n'
         '      <PrecompiledHeader>NotUsing</PrecompiledHeader>\r\n'
         '    </ClCompile>\r\n'
+        '    <ClCompile Include="G2DLSSMenu.cpp">\r\n'
+        '      <PrecompiledHeader>NotUsing</PrecompiledHeader>\r\n'
+        '    </ClCompile>\r\n'
     )
     include_entry = (
         '    <ClInclude Include="G2DLSSIntegration.h" />\r\n'
+        '    <ClInclude Include="G2DLSSMenu.h" />\r\n'
         '    <ClInclude Include="g2_dlss_api.h" />\r\n'
     )
 
@@ -655,6 +661,32 @@ def patch_graphics_engine(gd3d11_root: Path) -> list[str]:
     return errors
 
 
+def patch_hooked_functions(gd3d11_root: Path) -> list[str]:
+    errors: list[str] = []
+    hf_cpp = gd3d11_root / "D3D11Engine" / "HookedFunctions.cpp"
+    if not hf_cpp.exists():
+        return [f"Missing {hf_cpp}"]
+
+    text = read_text(hf_cpp)
+    if "G2DLSSMenu::InstallHooks()" in text:
+        print("  HookedFunctions.cpp already patched.")
+        return errors
+
+    text = ensure_include(text, '#include "G2DLSSMenu.h"')
+    new_text, cnt = re.subn(
+        r"([ \t]*zCView::Hook\s*\(\s*\)\s*;)",
+        r"\1\n    G2DLSSMenu::InstallHooks();",
+        text,
+        count=1,
+    )
+    if cnt > 0:
+        write_text(hf_cpp, new_text)
+        print("  [Hook 0/8] Patched HookedFunctions.cpp -> G2DLSSMenu::InstallHooks() (Native Options -> DLSS Overdrive)")
+    else:
+        errors.append("Anchor not found in HookedFunctions.cpp: zCView::Hook();")
+    return errors
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--gd3d11-dir", required=True, type=Path)
@@ -669,6 +701,7 @@ def main() -> int:
     patch_vcxproj(gd3d11_root)
 
     errs = []
+    errs.extend(patch_hooked_functions(gd3d11_root))
     errs.extend(patch_graphics_engine_base(gd3d11_root))
     errs.extend(patch_graphics_engine(gd3d11_root))
 

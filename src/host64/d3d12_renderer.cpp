@@ -489,9 +489,10 @@ bool D3D12Renderer::CreateOrRecreateSwapChain(
 
 ipc::HdrConfigBlock D3D12Renderer::ResolveEffectiveHdrConfig(const ipc::HdrConfigBlock& cfg) const {
     ipc::HdrConfigBlock eff = cfg;
-    if (eff.peakLuminanceNits <= 1.0f) {
-        eff.peakLuminanceNits = (displayMaxLuminanceNits_ > 100.0f) ? displayMaxLuminanceNits_ : 1000.0f;
-    }
+    // Monotonic 0..2000 nit sliders with safe shader minimums so sliding to 0 never divides by zero
+    eff.peakLuminanceNits = std::clamp(eff.peakLuminanceNits, 100.0f, 2000.0f);
+    eff.paperWhiteNits    = std::clamp(eff.paperWhiteNits, 20.0f, 2000.0f);
+    eff.uiBrightnessNits  = std::clamp(eff.uiBrightnessNits, 20.0f, 2000.0f);
     return eff;
 }
 
