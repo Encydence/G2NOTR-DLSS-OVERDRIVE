@@ -247,11 +247,15 @@ void G2SetDisabled(void* item, bool disabled) {
     reinterpret_cast<void(__thiscall*)(void*, int)>(kAddr_zCMenuItem_SetIsDisabled)(item, disabled ? 1 : 0);
 }
 
-void G2SetText(void* textItem, const char* txt, bool drawNow) {
-    if (!textItem) return;
+void G2SetText(void* item, const char* txt, bool drawNow) {
+    if (!item) return;
+    // Update BOTH m_parText[0] AND m_listLines[0] via virtual zCMenuItem::SetText(const zSTRING&, int, int)
+    // (vtable slot 17 = offset +0x44: works for BOTH zCMenuItemText and zCMenuItemChoice!)
+    StrFieldAt(item, kItemOff_Text0).Assign(txt);
     G2ZString zs(txt);
-    reinterpret_cast<void(__thiscall*)(void*, const G2ZString&, int, int)>(kAddr_zCMenuItemText_SetText)(
-        textItem, zs, 0, drawNow ? 1 : 0);
+    void** vtbl = *reinterpret_cast<void***>(item);
+    reinterpret_cast<void(__thiscall*)(void*, const G2ZString&, int, int)>(vtbl[17])(
+        item, zs, 0, drawNow ? 1 : 0);
 }
 
 void G2SetSliderValue(void* sliderItem, float normVal) {
@@ -305,19 +309,19 @@ constexpr const char* kDlssMenuItemIds[] = {
 };
 
 // Virtual 8192x8192 layout coordinates for MENU_OPT_DLSS
-constexpr int kRowStartY = 1550;
-constexpr int kRowStepY  = 510;
-constexpr int kLabelX    = 650;
+constexpr int kRowStartY = 1520;
+constexpr int kRowStepY  = 505;
+constexpr int kLabelX    = 450;
 constexpr int kLabelW    = 3850;
 constexpr int kLabelH    = 430;
-constexpr int kCtrlX     = 4600;
-constexpr int kChoiceW   = 2900;
+constexpr int kCtrlX     = 4400;
+constexpr int kChoiceW   = 3300;
 constexpr int kChoiceH   = 360;
-constexpr int kSliderW   = 1850;
+constexpr int kSliderW   = 1700;
 constexpr int kSliderH   = 300;
-constexpr int kValX      = 6550;
-constexpr int kValW      = 1250;
-constexpr int kValH      = 400;
+constexpr int kValX      = 6200;
+constexpr int kValW      = 1650;
+constexpr int kValH      = 420;
 
 int RowY(int rowIndex) {
     return kRowStartY + rowIndex * kRowStepY;
@@ -395,7 +399,7 @@ void SyncAllDlssMenuItems(bool redrawVisuals) {
     if (void* c = G2GetItemByName("MENUITEM_DLSS_FGMULT_CHOICE")) {
         const uint32_t maxMult = std::clamp(s.maxFgMultiplier, 2u, 6u);
         const std::string opts = BuildFgModeOptionsString(maxMult);
-        StrFieldAt(c, kItemOff_Text0).Assign(opts.c_str());
+        G2SetText(c, opts.c_str(), false);
         const int idx = std::clamp(static_cast<int>(s.fgMultiplier) - 2, 0, static_cast<int>(maxMult) - 2);
         G2RefreshChoiceVisual(c, idx, redrawVisuals);
     }
@@ -407,11 +411,11 @@ void SyncAllDlssMenuItems(bool redrawVisuals) {
     //    - When FG = Off: "Off|On|On+Boost"
     if (void* c = G2GetItemByName("MENUITEM_DLSS_REFLEX_CHOICE")) {
         if (s.fgEnabled) {
-            StrFieldAt(c, kItemOff_Text0).Assign("On|On+Boost");
+            G2SetText(c, "On|On+Boost", false);
             const int idx = (s.reflexMode >= 2u) ? 1 : 0;
             G2RefreshChoiceVisual(c, idx, redrawVisuals);
         } else {
-            StrFieldAt(c, kItemOff_Text0).Assign("Off|On|On+Boost");
+            G2SetText(c, "Off|On|On+Boost", false);
             const int idx = std::clamp(static_cast<int>(s.reflexMode), 0, 2);
             G2RefreshChoiceVisual(c, idx, redrawVisuals);
         }
@@ -574,10 +578,6 @@ void* CreateTextItem(
 
     ApplyScriptTemplateAndReset(mem, id, templateItem);
 
-    StrFieldAt(mem, kItemOff_Text0).Assign(text);
-    if (infoHint && infoHint[0]) {
-        StrFieldAt(mem, kItemOff_Text1).Assign(infoHint);
-    }
     FieldAt<int>(mem, kItemOff_Type)      = kMenuItemType_Text;
     FieldAt<int>(mem, kItemOff_PosX)      = x;
     FieldAt<int>(mem, kItemOff_PosY)      = y;
@@ -590,8 +590,15 @@ void* CreateTextItem(
             StrFieldAt(mem, kItemOff_OnSelActionS0).Assign(selActionStr);
         }
     }
+    if (infoHint && infoHint[0]) {
+        StrFieldAt(mem, kItemOff_Text1).Assign(infoHint);
+    }
 
+    // Populate BOTH m_parText[0] AND m_listLines[0] before InitView/InitMenuItem!
+    G2SetText(mem, text, false);
     G2InitViewAndMenuItem(mem);
+    // Re-apply SetText after InitMenuItem so zCMenuItemText::m_fullText / m_listLines reflect our string
+    G2SetText(mem, text, false);
     return mem;
 }
 
@@ -603,7 +610,6 @@ void* CreateChoiceItem(const char* id, const char* optionsPipeSep, int rowIndex)
 
     ApplyScriptTemplateAndReset(mem, id, "MENUITEM_GAME_SUB_TITLES_CHOICE");
 
-    StrFieldAt(mem, kItemOff_Text0).Assign(optionsPipeSep);
     FieldAt<int>(mem, kItemOff_Type)      = kMenuItemType_ChoiceBox;
     FieldAt<int>(mem, kItemOff_PosX)      = kCtrlX;
     FieldAt<int>(mem, kItemOff_PosY)      = RowY(rowIndex) + 30;
@@ -611,6 +617,7 @@ void* CreateChoiceItem(const char* id, const char* optionsPipeSep, int rowIndex)
     FieldAt<int>(mem, kItemOff_DimY)      = kChoiceH;
     FieldAt<int>(mem, kItemOff_ItemFlags) = kFlag_Chromakeyed | kFlag_Transparent | kFlag_TxtCenter;
 
+    G2SetText(mem, optionsPipeSep, false);
     G2InitViewAndMenuItem(mem);
     return mem;
 }
@@ -676,17 +683,17 @@ void* CreateOptDlssEntry(void* optionsMenu) {
         }
     }
 
-    // Place cleanly right below "[ Ust. wlasne ]" and above "Wroc"
-    int posY = lowestBottomY + 90;
+    // Place cleanly centered between "[ Ust. wlasne ]" and "Wroc"
+    int posY = lowestBottomY + 50;
     if (backItem) {
         const int backY = FieldAt<int>(backItem, kItemOff_PosY);
-        const int neededBackY = posY + std::min(dimY, 520) + 80;
+        const int neededBackY = posY + std::min(dimY, 520) + 90;
         if (backY < neededBackY) {
-            const int newBackY = std::min(7200, neededBackY);
+            const int newBackY = std::min(7250, neededBackY);
             FieldAt<int>(backItem, kItemOff_PosY) = newBackY;
             reinterpret_cast<void(__thiscall*)(void*)>(kAddr_zCMenuItem_InitView)(backItem);
-            if (posY > newBackY - 460) {
-                posY = newBackY - 460;
+            if (posY > newBackY - 520) {
+                posY = newBackY - 520;
             }
         }
     }
