@@ -39,6 +39,7 @@ constexpr uintptr_t kAddr_zCMenu_ScreenInit        = 0x004DCDE0;
 constexpr uintptr_t kAddr_zCMenuItem_Release       = 0x0047D620;
 constexpr uintptr_t kAddr_zCMenuItem_GetByName     = 0x004DE5F0;
 constexpr uintptr_t kAddr_zCMenuItem_Create        = 0x004DE7C0;
+constexpr uintptr_t kAddr_zCMenuItem_SetByScript   = 0x004DF790;
 constexpr uintptr_t kAddr_zCMenuItem_InitView      = 0x004E0280;
 constexpr uintptr_t kAddr_zCMenuItem_SetIsDisabled = 0x004E1DE0;
 
@@ -74,6 +75,9 @@ constexpr size_t kItemOff_Alpha           = 0x204; // int
 constexpr size_t kItemOff_Type            = 0x208; // int
 constexpr size_t kItemOff_OnSelAction0    = 0x20C; // int[5]
 constexpr size_t kItemOff_OnSelActionS0   = 0x220; // zSTRING[5]
+constexpr size_t kItemOff_OnChgSetOpt     = 0x284; // zSTRING
+constexpr size_t kItemOff_OnChgSetOptSec  = 0x298; // zSTRING
+constexpr size_t kItemOff_OnEventAction0  = 0x2AC; // int[10]
 constexpr size_t kItemOff_PosX            = 0x2D4; // int
 constexpr size_t kItemOff_PosY            = 0x2D8; // int
 constexpr size_t kItemOff_DimX            = 0x2DC; // int
@@ -81,6 +85,8 @@ constexpr size_t kItemOff_DimY            = 0x2E0; // int
 constexpr size_t kItemOff_ItemFlags       = 0x2E8; // int
 constexpr size_t kItemOff_UserFloat0      = 0x2F4; // float[4]
 constexpr size_t kItemOff_UserString0     = 0x304; // zSTRING[4]
+constexpr size_t kItemOff_HideIfOptSec    = 0x35C; // zSTRING
+constexpr size_t kItemOff_HideIfOpt       = 0x370; // zSTRING
 constexpr size_t kItemOff_RefCtr          = 0x388; // int
 constexpr size_t kItemOff_Id              = 0x3BC; // zSTRING
 
@@ -301,16 +307,16 @@ constexpr const char* kDlssMenuItemIds[] = {
 // Virtual 8192x8192 layout coordinates for MENU_OPT_DLSS
 constexpr int kRowStartY = 1550;
 constexpr int kRowStepY  = 510;
-constexpr int kLabelX    = 900;
-constexpr int kLabelW    = 3600;
+constexpr int kLabelX    = 650;
+constexpr int kLabelW    = 3850;
 constexpr int kLabelH    = 430;
-constexpr int kCtrlX     = 4650;
-constexpr int kChoiceW   = 2700;
+constexpr int kCtrlX     = 4600;
+constexpr int kChoiceW   = 2900;
 constexpr int kChoiceH   = 360;
 constexpr int kSliderW   = 1850;
 constexpr int kSliderH   = 300;
-constexpr int kValX      = 6600;
-constexpr int kValW      = 1150;
+constexpr int kValX      = 6550;
+constexpr int kValW      = 1250;
 constexpr int kValH      = 400;
 
 int RowY(int rowIndex) {
@@ -528,11 +534,34 @@ void OnDlssSliderChanged(void* sliderItem) {
 
 // ============================================================================
 // Native ZenGin Item Factory Helpers
+// Calls ZenGin's native zCMenuItem::SetByScript(templateName) FIRST so Gothic 2
+// loads authentic m_pFont / m_pFontHi / m_pFontSel / m_pFontDis, backTex
+// (menu_choice_back.tga / menu_slider_back.tga), alphaBlendFunc, and startScale!
 // ============================================================================
+void ApplyScriptTemplateAndReset(void* item, const char* id, const char* templateScriptItem) {
+    G2ZString zTpl(templateScriptItem);
+    reinterpret_cast<void(__thiscall*)(void*, G2ZString&)>(kAddr_zCMenuItem_SetByScript)(item, zTpl);
+
+    // Restore our own item ID and strip any Gothic.ini option bindings / callbacks from the template
+    StrFieldAt(item, kItemOff_Id).Assign(id);
+    StrFieldAt(item, kItemOff_OnChgSetOpt).Clear();
+    StrFieldAt(item, kItemOff_OnChgSetOptSec).Clear();
+    StrFieldAt(item, kItemOff_HideIfOptSec).Clear();
+    StrFieldAt(item, kItemOff_HideIfOpt).Clear();
+    for (int i = 0; i < 5; ++i) {
+        FieldAt<int>(item, kItemOff_OnSelAction0 + i * sizeof(int)) = 0;
+        StrFieldAt(item, kItemOff_OnSelActionS0 + i * sizeof(G2ZString)).Clear();
+    }
+    for (int i = 0; i < 10; ++i) {
+        FieldAt<int>(item, kItemOff_OnEventAction0 + i * sizeof(int)) = 0;
+        StrFieldAt(item, kItemOff_Text0 + i * sizeof(G2ZString)).Clear();
+    }
+}
+
 void* CreateTextItem(
     const char* id,
+    const char* templateItem,
     const char* text,
-    const char* font,
     int x, int y, int w, int h,
     int flags,
     int selAction = 0,
@@ -543,14 +572,12 @@ void* CreateTextItem(
     G2ZString zId(id);
     reinterpret_cast<void(__thiscall*)(void*, const G2ZString&)>(kAddr_zCMenuItemText_Ctor)(mem, zId);
 
-    StrFieldAt(mem, kItemOff_FontName).Assign(font);
+    ApplyScriptTemplateAndReset(mem, id, templateItem);
+
     StrFieldAt(mem, kItemOff_Text0).Assign(text);
     if (infoHint && infoHint[0]) {
         StrFieldAt(mem, kItemOff_Text1).Assign(infoHint);
     }
-    StrFieldAt(mem, kItemOff_BackPic).Assign("");
-    StrFieldAt(mem, kItemOff_AlphaMode).Assign("BLEND");
-    FieldAt<int>(mem, kItemOff_Alpha)     = 255;
     FieldAt<int>(mem, kItemOff_Type)      = kMenuItemType_Text;
     FieldAt<int>(mem, kItemOff_PosX)      = x;
     FieldAt<int>(mem, kItemOff_PosY)      = y;
@@ -574,11 +601,9 @@ void* CreateChoiceItem(const char* id, const char* optionsPipeSep, int rowIndex)
     G2ZString zId(id);
     reinterpret_cast<void(__thiscall*)(void*, const G2ZString&)>(kAddr_zCMenuItemChoice_Ctor)(mem, zId);
 
-    StrFieldAt(mem, kItemOff_FontName).Assign("font_old_10_white.tga");
+    ApplyScriptTemplateAndReset(mem, id, "MENUITEM_GAME_SUB_TITLES_CHOICE");
+
     StrFieldAt(mem, kItemOff_Text0).Assign(optionsPipeSep);
-    StrFieldAt(mem, kItemOff_BackPic).Assign("menu_choice_back.tga");
-    StrFieldAt(mem, kItemOff_AlphaMode).Assign("BLEND");
-    FieldAt<int>(mem, kItemOff_Alpha)     = 255;
     FieldAt<int>(mem, kItemOff_Type)      = kMenuItemType_ChoiceBox;
     FieldAt<int>(mem, kItemOff_PosX)      = kCtrlX;
     FieldAt<int>(mem, kItemOff_PosY)      = RowY(rowIndex) + 30;
@@ -596,11 +621,8 @@ void* CreateSliderItem(const char* id, int rowIndex) {
     G2ZString zId(id);
     reinterpret_cast<void(__thiscall*)(void*, const G2ZString&)>(kAddr_zCMenuItemSlider_Ctor)(mem, zId);
 
-    StrFieldAt(mem, kItemOff_FontName).Assign("font_old_10_white.tga");
-    StrFieldAt(mem, kItemOff_Text0).Assign("");
-    StrFieldAt(mem, kItemOff_BackPic).Assign("menu_slider_back.tga");
-    StrFieldAt(mem, kItemOff_AlphaMode).Assign("BLEND");
-    FieldAt<int>(mem, kItemOff_Alpha)        = 255;
+    ApplyScriptTemplateAndReset(mem, id, "MENUITEM_GRA_MODEL_DETAIL_SLIDER");
+
     FieldAt<int>(mem, kItemOff_Type)         = kMenuItemType_Slider;
     FieldAt<int>(mem, kItemOff_PosX)         = kCtrlX;
     FieldAt<int>(mem, kItemOff_PosY)         = RowY(rowIndex) + 55;
@@ -620,9 +642,6 @@ void* CreateOptDlssEntry(void* optionsMenu) {
     void* styleRef = G2GetItemByName("MENUITEM_OPT_CONTROLS");
     if (!styleRef) styleRef = G2GetItemByName("MENUITEM_OPT_VIDEO");
     if (!styleRef) styleRef = G2GetItemByName("MENUITEM_OPT_GAME");
-
-    const char* font = styleRef ? StrFieldAt(styleRef, kItemOff_FontName).CStr() : "font_old_20_white.tga";
-    if (!font || !font[0]) font = "font_old_20_white.tga";
 
     const int posX  = styleRef ? FieldAt<int>(styleRef, kItemOff_PosX)      : 0;
     const int dimX  = styleRef ? FieldAt<int>(styleRef, kItemOff_DimX)      : 8192;
@@ -674,8 +693,8 @@ void* CreateOptDlssEntry(void* optionsMenu) {
 
     return CreateTextItem(
         kItemId_OptDlss,
+        "MENUITEM_OPT_CONTROLS",
         "DLSS Overdrive",
-        font,
         posX, posY, dimX, dimY,
         flags | kFlag_Selectable,
         kSelAction_StartMenu,
@@ -686,17 +705,18 @@ void* CreateOptDlssEntry(void* optionsMenu) {
 void* CreateDlssSubmenuItem(const char* id) {
     const int labelFlags = kFlag_Chromakeyed | kFlag_Transparent | kFlag_Selectable | kFlag_EffectsNext;
     const int valFlags   = kFlag_Chromakeyed | kFlag_Transparent;
-    const char* font10   = "font_old_10_white.tga";
-    const char* font20   = "font_old_20_white.tga";
+    const char* tplLbl   = "MENUITEM_GRA_MODEL_DETAIL"; // native 10pt white/gold option label
+    const char* tplHead  = "MENUITEM_OPT_HEADING";      // native 20pt title
+    const char* tplBack  = "MENUITEM_OPT_BACK";         // native 20pt back button
 
     if (EqualsNoCase(id, "MENUITEM_DLSS_HEADLINE")) {
-        return CreateTextItem(id, "DLSS OVERDRIVE", font20, 0, 650, 8192, 750,
+        return CreateTextItem(id, tplHead, "DLSS OVERDRIVE", 0, 650, 8192, 750,
             kFlag_Chromakeyed | kFlag_Transparent | kFlag_TxtCenter);
     }
 
     // Row 0: DLSS Upscaling (On/Off)
     if (EqualsNoCase(id, "MENUITEM_DLSS_ENABLE")) {
-        return CreateTextItem(id, "DLSS Upscaling", font10, kLabelX, RowY(0), kLabelW, kLabelH,
+        return CreateTextItem(id, tplLbl, "DLSS Upscaling", kLabelX, RowY(0), kLabelW, kLabelH,
             labelFlags, kSelAction_StartItem, "MENUITEM_DLSS_ENABLE_CHOICE",
             "NVIDIA DLSS 4.5 (Model M) Super Resolution & DLAA");
     }
@@ -706,7 +726,7 @@ void* CreateDlssSubmenuItem(const char* id) {
 
     // Row 1: Upscaling Preset (DLAA/Quality/Balanced/Performance/Ultra Performance)
     if (EqualsNoCase(id, "MENUITEM_DLSS_PRESET")) {
-        return CreateTextItem(id, "Upscaling Preset", font10, kLabelX, RowY(1), kLabelW, kLabelH,
+        return CreateTextItem(id, tplLbl, "Upscaling Preset", kLabelX, RowY(1), kLabelW, kLabelH,
             labelFlags, kSelAction_StartItem, "MENUITEM_DLSS_PRESET_CHOICE",
             "Internal render resolution preset for DLSS Model M");
     }
@@ -716,7 +736,7 @@ void* CreateDlssSubmenuItem(const char* id) {
 
     // Row 2: DLSS Frame Generation (On/Off)
     if (EqualsNoCase(id, "MENUITEM_DLSS_FG")) {
-        return CreateTextItem(id, "DLSS Frame Generation", font10, kLabelX, RowY(2), kLabelW, kLabelH,
+        return CreateTextItem(id, tplLbl, "DLSS Frame Generation", kLabelX, RowY(2), kLabelW, kLabelH,
             labelFlags, kSelAction_StartItem, "MENUITEM_DLSS_FG_CHOICE",
             "AI Frame Generation & Multi-Frame Generation");
     }
@@ -726,7 +746,7 @@ void* CreateDlssSubmenuItem(const char* id) {
 
     // Row 3: Frame Generation Mode (2x/3x/4x/5x/6x)
     if (EqualsNoCase(id, "MENUITEM_DLSS_FGMULT")) {
-        return CreateTextItem(id, "Frame Generation Mode", font10, kLabelX, RowY(3), kLabelW, kLabelH,
+        return CreateTextItem(id, tplLbl, "Frame Generation Mode", kLabelX, RowY(3), kLabelW, kLabelH,
             labelFlags, kSelAction_StartItem, "MENUITEM_DLSS_FGMULT_CHOICE",
             "Frame Generation multiplier (up to 6x on RTX 50)");
     }
@@ -738,7 +758,7 @@ void* CreateDlssSubmenuItem(const char* id) {
 
     // Row 4: NVIDIA Reflex (On/On+Boost if FG On; Off/On/On+Boost if FG Off)
     if (EqualsNoCase(id, "MENUITEM_DLSS_REFLEX")) {
-        return CreateTextItem(id, "NVIDIA Reflex", font10, kLabelX, RowY(4), kLabelW, kLabelH,
+        return CreateTextItem(id, tplLbl, "NVIDIA Reflex", kLabelX, RowY(4), kLabelW, kLabelH,
             labelFlags, kSelAction_StartItem, "MENUITEM_DLSS_REFLEX_CHOICE",
             "Low Latency mode (required when Frame Generation is On)");
     }
@@ -749,7 +769,7 @@ void* CreateDlssSubmenuItem(const char* id) {
 
     // Row 5: HDR (On/Off)
     if (EqualsNoCase(id, "MENUITEM_DLSS_HDR")) {
-        return CreateTextItem(id, "HDR", font10, kLabelX, RowY(5), kLabelW, kLabelH,
+        return CreateTextItem(id, tplLbl, "HDR", kLabelX, RowY(5), kLabelW, kLabelH,
             labelFlags, kSelAction_StartItem, "MENUITEM_DLSS_HDR_CHOICE",
             "Native High Dynamic Range display output");
     }
@@ -759,7 +779,7 @@ void* CreateDlssSubmenuItem(const char* id) {
 
     // Row 6: Peak Brightness (slider 0..2000 nits, default 1000)
     if (EqualsNoCase(id, "MENUITEM_DLSS_PEAK")) {
-        return CreateTextItem(id, "Peak Brightness", font10, kLabelX, RowY(6), kLabelW, kLabelH,
+        return CreateTextItem(id, tplLbl, "Peak Brightness", kLabelX, RowY(6), kLabelW, kLabelH,
             labelFlags, kSelAction_StartItem, "MENUITEM_DLSS_PEAK_SLIDER",
             "Display peak HDR luminance (0 - 2000 nits)");
     }
@@ -767,12 +787,12 @@ void* CreateDlssSubmenuItem(const char* id) {
         return CreateSliderItem(id, 6);
     }
     if (EqualsNoCase(id, "MENUITEM_DLSS_PEAK_VAL")) {
-        return CreateTextItem(id, "1000 nits", font10, kValX, RowY(6) + 20, kValW, kValH, valFlags);
+        return CreateTextItem(id, tplLbl, "1000 nits", kValX, RowY(6) + 20, kValW, kValH, valFlags);
     }
 
     // Row 7: Game Brightness (slider 0..2000 nits, default 200)
     if (EqualsNoCase(id, "MENUITEM_DLSS_BRIGHT")) {
-        return CreateTextItem(id, "Game Brightness", font10, kLabelX, RowY(7), kLabelW, kLabelH,
+        return CreateTextItem(id, tplLbl, "Game Brightness", kLabelX, RowY(7), kLabelW, kLabelH,
             labelFlags, kSelAction_StartItem, "MENUITEM_DLSS_BRIGHT_SLIDER",
             "HDR Paper White & UI brightness (0 - 2000 nits)");
     }
@@ -780,12 +800,12 @@ void* CreateDlssSubmenuItem(const char* id) {
         return CreateSliderItem(id, 7);
     }
     if (EqualsNoCase(id, "MENUITEM_DLSS_BRIGHT_VAL")) {
-        return CreateTextItem(id, "200 nits", font10, kValX, RowY(7) + 20, kValW, kValH, valFlags);
+        return CreateTextItem(id, tplLbl, "200 nits", kValX, RowY(7) + 20, kValW, kValH, valFlags);
     }
 
     // Row 8: Color Space (HDR10 (PQ)/scRGB)
     if (EqualsNoCase(id, "MENUITEM_DLSS_CSPACE")) {
-        return CreateTextItem(id, "Color Space", font10, kLabelX, RowY(8), kLabelW, kLabelH,
+        return CreateTextItem(id, tplLbl, "Color Space", kLabelX, RowY(8), kLabelW, kLabelH,
             labelFlags, kSelAction_StartItem, "MENUITEM_DLSS_CSPACE_CHOICE",
             "HDR10 PQ (Rec.2020, recommended for FG) or scRGB FP16");
     }
@@ -795,7 +815,7 @@ void* CreateDlssSubmenuItem(const char* id) {
 
     // Row 9: Tonemapping (ACES HDR/Neutral HDR)
     if (EqualsNoCase(id, "MENUITEM_DLSS_TONEMAP")) {
-        return CreateTextItem(id, "Tonemapping", font10, kLabelX, RowY(9), kLabelW, kLabelH,
+        return CreateTextItem(id, tplLbl, "Tonemapping", kLabelX, RowY(9), kLabelW, kLabelH,
             labelFlags, kSelAction_StartItem, "MENUITEM_DLSS_TONEMAP_CHOICE",
             "ACES HDR (filmic AP1) or Neutral HDR (hue-preserving)");
     }
@@ -810,7 +830,7 @@ void* CreateDlssSubmenuItem(const char* id) {
             const char* loc = StrFieldAt(refBack, kItemOff_Text0).CStr();
             if (loc && loc[0]) backLabel = loc;
         }
-        return CreateTextItem(id, backLabel, font20, 1000, 6850, 6192, 550,
+        return CreateTextItem(id, tplBack, backLabel, 1000, 6850, 6192, 550,
             kFlag_Chromakeyed | kFlag_Transparent | kFlag_Selectable | kFlag_TxtCenter,
             kSelAction_Back, "");
     }
