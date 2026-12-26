@@ -34,6 +34,7 @@ constexpr uintptr_t kAddr_zSTRING_AssignCStr       = 0x004CFAF0;
 constexpr uintptr_t kAddr_zSTRING_Clear            = 0x0059D010;
 
 constexpr uintptr_t kAddr_zCMenu_SetByScript       = 0x004DB320;
+constexpr uintptr_t kAddr_zCMenu_HandleEvent       = 0x004DBB70;
 constexpr uintptr_t kAddr_zCMenu_ScreenInit        = 0x004DCDE0;
 
 constexpr uintptr_t kAddr_zCMenuItem_Release       = 0x0047D620;
@@ -41,7 +42,6 @@ constexpr uintptr_t kAddr_zCMenuItem_GetByName     = 0x004DE5F0;
 constexpr uintptr_t kAddr_zCMenuItem_Create        = 0x004DE7C0;
 constexpr uintptr_t kAddr_zCMenuItem_SetByScript   = 0x004DF790;
 constexpr uintptr_t kAddr_zCMenuItem_InitView      = 0x004E0280;
-constexpr uintptr_t kAddr_zCMenuItem_SetIsDisabled = 0x004E1DE0;
 
 constexpr uintptr_t kAddr_zCMenuItemText_Ctor      = 0x004E26D0;
 constexpr uintptr_t kAddr_zCMenuItemText_SetText   = 0x004E34F0;
@@ -62,6 +62,7 @@ constexpr size_t kSizeof_zCMenuItemChoice = 0x418;
 // zCMenu field offsets (sizeof = 0xCC4)
 constexpr size_t kMenuOff_ItemID          = 0x058; // zSTRING itemID[150]
 constexpr size_t kMenuOff_Name            = 0xC28; // zSTRING name
+constexpr size_t kMenuOff_MainSel         = 0xC40; // int m_mainSel
 constexpr size_t kMenuOff_ListItems       = 0xCB8; // zCArray<zCMenuItem*> m_listItems
 constexpr int    kMenuMaxItems            = 150;
 
@@ -109,6 +110,7 @@ constexpr int kFlag_Chromakeyed           = 1;
 constexpr int kFlag_Transparent           = 2;
 constexpr int kFlag_Selectable            = 4;
 constexpr int kFlag_TxtCenter             = 16;
+constexpr int kFlag_Disabled              = 32;
 constexpr int kFlag_EffectsNext           = 128;
 
 constexpr float kMaxNits                  = 2000.0f;
@@ -242,9 +244,22 @@ void G2InitViewAndMenuItem(void* item) {
     reinterpret_cast<void(__thiscall*)(void*)>(vtbl[12])(item);
 }
 
-void G2SetDisabled(void* item, bool disabled) {
+void G2SetDisabled(void* item, bool disabled, bool redraw) {
     if (!item) return;
-    reinterpret_cast<void(__thiscall*)(void*, int)>(kAddr_zCMenuItem_SetIsDisabled)(item, disabled ? 1 : 0);
+    // IMPORTANT: Do NOT call ZenGin's zCMenuItem::SetIsDisabled (0x004E1DE0)!
+    // Gothic 2.6 has a Piranha Bytes bug in 0x004E1DE0 (`and dword ptr [ecx+0x2E8], 0x20`)
+    // that ignores its parameter and wipes IT_SELECTABLE, IT_TXT_CENTER, and IT_EFFECTS_NEXT!
+    int& flags = FieldAt<int>(item, kItemOff_ItemFlags);
+    if (disabled) {
+        flags |= kFlag_Disabled;
+    } else {
+        flags &= ~kFlag_Disabled;
+    }
+    if (redraw) {
+        // Virtual slot 23 (+0x5C): zCMenuItem::DrawFront()
+        void** vtbl = *reinterpret_cast<void***>(item);
+        reinterpret_cast<void(__thiscall*)(void*)>(vtbl[23])(item);
+    }
 }
 
 void G2SetText(void* item, const char* txt, bool drawNow) {
@@ -266,8 +281,9 @@ void G2SetSliderValue(void* sliderItem, float normVal) {
 
 void G2RefreshChoiceVisual(void* choiceItem, int optionIdx, bool redraw) {
     if (!choiceItem) return;
+    // optionStart (0x410) is the LOWER BOUND of selectable options in ToggleValue — ALWAYS 0!
     FieldAt<int>(choiceItem, kChoiceOff_Option) = optionIdx;
-    FieldAt<int>(choiceItem, kChoiceOff_OptionStart) = optionIdx;
+    FieldAt<int>(choiceItem, kChoiceOff_OptionStart) = 0;
     if (redraw) {
         reinterpret_cast<void(__thiscall*)(void*)>(kAddr_zCMenuItemChoice_Resize)(choiceItem);
         reinterpret_cast<void(__thiscall*)(void*)>(kAddr_zCMenuItemChoice_Draw)(choiceItem);
@@ -311,16 +327,16 @@ constexpr const char* kDlssMenuItemIds[] = {
 // Virtual 8192x8192 layout coordinates for MENU_OPT_DLSS
 constexpr int kRowStartY = 1520;
 constexpr int kRowStepY  = 505;
-constexpr int kLabelX    = 450;
-constexpr int kLabelW    = 3850;
+constexpr int kLabelX    = 200;
+constexpr int kLabelW    = 5150;
 constexpr int kLabelH    = 430;
-constexpr int kCtrlX     = 4400;
-constexpr int kChoiceW   = 3300;
+constexpr int kCtrlX     = 5400;
+constexpr int kChoiceW   = 2580;
 constexpr int kChoiceH   = 360;
-constexpr int kSliderW   = 1700;
+constexpr int kSliderW   = 1280;
 constexpr int kSliderH   = 300;
-constexpr int kValX      = 6200;
-constexpr int kValW      = 1650;
+constexpr int kValX      = 6730;
+constexpr int kValW      = 1380;
 constexpr int kValH      = 420;
 
 int RowY(int rowIndex) {
@@ -387,8 +403,8 @@ void SyncAllDlssMenuItems(bool redrawVisuals) {
         const int idx = std::clamp(static_cast<int>(s.dlssPresetMode) - 1, 0, 4);
         G2RefreshChoiceVisual(c, idx, redrawVisuals);
     }
-    G2SetDisabled(G2GetItemByName("MENUITEM_DLSS_PRESET"), !s.dlssEnabled);
-    G2SetDisabled(G2GetItemByName("MENUITEM_DLSS_PRESET_CHOICE"), !s.dlssEnabled);
+    G2SetDisabled(G2GetItemByName("MENUITEM_DLSS_PRESET"), !s.dlssEnabled, redrawVisuals);
+    G2SetDisabled(G2GetItemByName("MENUITEM_DLSS_PRESET_CHOICE"), !s.dlssEnabled, redrawVisuals);
 
     // 3. DLSS Frame Generation (Off/On)
     if (void* c = G2GetItemByName("MENUITEM_DLSS_FG_CHOICE")) {
@@ -403,8 +419,8 @@ void SyncAllDlssMenuItems(bool redrawVisuals) {
         const int idx = std::clamp(static_cast<int>(s.fgMultiplier) - 2, 0, static_cast<int>(maxMult) - 2);
         G2RefreshChoiceVisual(c, idx, redrawVisuals);
     }
-    G2SetDisabled(G2GetItemByName("MENUITEM_DLSS_FGMULT"), !s.fgEnabled);
-    G2SetDisabled(G2GetItemByName("MENUITEM_DLSS_FGMULT_CHOICE"), !s.fgEnabled);
+    G2SetDisabled(G2GetItemByName("MENUITEM_DLSS_FGMULT"), !s.fgEnabled, redrawVisuals);
+    G2SetDisabled(G2GetItemByName("MENUITEM_DLSS_FGMULT_CHOICE"), !s.fgEnabled, redrawVisuals);
 
     // 5. NVIDIA Reflex:
     //    - When FG = On:  "On|On+Boost" (cannot select Off!)
@@ -434,9 +450,9 @@ void SyncAllDlssMenuItems(bool redrawVisuals) {
         const std::string txt = FormatNitsText(s.peakBrightnessNits);
         G2SetText(v, txt.c_str(), redrawVisuals);
     }
-    G2SetDisabled(G2GetItemByName("MENUITEM_DLSS_PEAK"), !s.hdrEnabled);
-    G2SetDisabled(G2GetItemByName("MENUITEM_DLSS_PEAK_SLIDER"), !s.hdrEnabled);
-    G2SetDisabled(G2GetItemByName("MENUITEM_DLSS_PEAK_VAL"), !s.hdrEnabled);
+    G2SetDisabled(G2GetItemByName("MENUITEM_DLSS_PEAK"), !s.hdrEnabled, redrawVisuals);
+    G2SetDisabled(G2GetItemByName("MENUITEM_DLSS_PEAK_SLIDER"), !s.hdrEnabled, redrawVisuals);
+    G2SetDisabled(G2GetItemByName("MENUITEM_DLSS_PEAK_VAL"), !s.hdrEnabled, redrawVisuals);
 
     // 8. Game Brightness (0..2000 nits slider + readout)
     if (void* sl = G2GetItemByName("MENUITEM_DLSS_BRIGHT_SLIDER")) {
@@ -446,23 +462,23 @@ void SyncAllDlssMenuItems(bool redrawVisuals) {
         const std::string txt = FormatNitsText(s.gameBrightnessNits);
         G2SetText(v, txt.c_str(), redrawVisuals);
     }
-    G2SetDisabled(G2GetItemByName("MENUITEM_DLSS_BRIGHT"), !s.hdrEnabled);
-    G2SetDisabled(G2GetItemByName("MENUITEM_DLSS_BRIGHT_SLIDER"), !s.hdrEnabled);
-    G2SetDisabled(G2GetItemByName("MENUITEM_DLSS_BRIGHT_VAL"), !s.hdrEnabled);
+    G2SetDisabled(G2GetItemByName("MENUITEM_DLSS_BRIGHT"), !s.hdrEnabled, redrawVisuals);
+    G2SetDisabled(G2GetItemByName("MENUITEM_DLSS_BRIGHT_SLIDER"), !s.hdrEnabled, redrawVisuals);
+    G2SetDisabled(G2GetItemByName("MENUITEM_DLSS_BRIGHT_VAL"), !s.hdrEnabled, redrawVisuals);
 
     // 9. Color Space (HDR10 (PQ) / scRGB)
     if (void* c = G2GetItemByName("MENUITEM_DLSS_CSPACE_CHOICE")) {
         G2RefreshChoiceVisual(c, (s.hdrColorSpace == 1u) ? 1 : 0, redrawVisuals);
     }
-    G2SetDisabled(G2GetItemByName("MENUITEM_DLSS_CSPACE"), !s.hdrEnabled);
-    G2SetDisabled(G2GetItemByName("MENUITEM_DLSS_CSPACE_CHOICE"), !s.hdrEnabled);
+    G2SetDisabled(G2GetItemByName("MENUITEM_DLSS_CSPACE"), !s.hdrEnabled, redrawVisuals);
+    G2SetDisabled(G2GetItemByName("MENUITEM_DLSS_CSPACE_CHOICE"), !s.hdrEnabled, redrawVisuals);
 
     // 10. Tonemapping (ACES HDR / Neutral HDR)
     if (void* c = G2GetItemByName("MENUITEM_DLSS_TONEMAP_CHOICE")) {
         G2RefreshChoiceVisual(c, (s.hdrToneMapper == 1u) ? 1 : 0, redrawVisuals);
     }
-    G2SetDisabled(G2GetItemByName("MENUITEM_DLSS_TONEMAP"), !s.hdrEnabled);
-    G2SetDisabled(G2GetItemByName("MENUITEM_DLSS_TONEMAP_CHOICE"), !s.hdrEnabled);
+    G2SetDisabled(G2GetItemByName("MENUITEM_DLSS_TONEMAP"), !s.hdrEnabled, redrawVisuals);
+    G2SetDisabled(G2GetItemByName("MENUITEM_DLSS_TONEMAP_CHOICE"), !s.hdrEnabled, redrawVisuals);
 
     g_syncingMenu = false;
 }
@@ -722,9 +738,11 @@ void* CreateDlssSubmenuItem(const char* id) {
     }
 
     // Row 0: DLSS Upscaling (On/Off)
+    // Note: No SEL_ACTION_STARTITEM on choice/slider labels — Left/Right toggles directly via
+    // IT_EFFECTS_NEXT, and Enter/Click toggles choices cleanly in Hook_zCMenu_HandleEvent!
     if (EqualsNoCase(id, "MENUITEM_DLSS_ENABLE")) {
         return CreateTextItem(id, tplLbl, "DLSS Upscaling", kLabelX, RowY(0), kLabelW, kLabelH,
-            labelFlags, kSelAction_StartItem, "MENUITEM_DLSS_ENABLE_CHOICE",
+            labelFlags, 0, "",
             "NVIDIA DLSS 4.5 (Model M) Super Resolution & DLAA");
     }
     if (EqualsNoCase(id, "MENUITEM_DLSS_ENABLE_CHOICE")) {
@@ -734,7 +752,7 @@ void* CreateDlssSubmenuItem(const char* id) {
     // Row 1: Upscaling Preset (DLAA/Quality/Balanced/Performance/Ultra Performance)
     if (EqualsNoCase(id, "MENUITEM_DLSS_PRESET")) {
         return CreateTextItem(id, tplLbl, "Upscaling Preset", kLabelX, RowY(1), kLabelW, kLabelH,
-            labelFlags, kSelAction_StartItem, "MENUITEM_DLSS_PRESET_CHOICE",
+            labelFlags, 0, "",
             "Internal render resolution preset for DLSS Model M");
     }
     if (EqualsNoCase(id, "MENUITEM_DLSS_PRESET_CHOICE")) {
@@ -744,7 +762,7 @@ void* CreateDlssSubmenuItem(const char* id) {
     // Row 2: DLSS Frame Generation (On/Off)
     if (EqualsNoCase(id, "MENUITEM_DLSS_FG")) {
         return CreateTextItem(id, tplLbl, "DLSS Frame Generation", kLabelX, RowY(2), kLabelW, kLabelH,
-            labelFlags, kSelAction_StartItem, "MENUITEM_DLSS_FG_CHOICE",
+            labelFlags, 0, "",
             "AI Frame Generation & Multi-Frame Generation");
     }
     if (EqualsNoCase(id, "MENUITEM_DLSS_FG_CHOICE")) {
@@ -754,7 +772,7 @@ void* CreateDlssSubmenuItem(const char* id) {
     // Row 3: Frame Generation Mode (2x/3x/4x/5x/6x)
     if (EqualsNoCase(id, "MENUITEM_DLSS_FGMULT")) {
         return CreateTextItem(id, tplLbl, "Frame Generation Mode", kLabelX, RowY(3), kLabelW, kLabelH,
-            labelFlags, kSelAction_StartItem, "MENUITEM_DLSS_FGMULT_CHOICE",
+            labelFlags, 0, "",
             "Frame Generation multiplier (up to 6x on RTX 50)");
     }
     if (EqualsNoCase(id, "MENUITEM_DLSS_FGMULT_CHOICE")) {
@@ -766,7 +784,7 @@ void* CreateDlssSubmenuItem(const char* id) {
     // Row 4: NVIDIA Reflex (On/On+Boost if FG On; Off/On/On+Boost if FG Off)
     if (EqualsNoCase(id, "MENUITEM_DLSS_REFLEX")) {
         return CreateTextItem(id, tplLbl, "NVIDIA Reflex", kLabelX, RowY(4), kLabelW, kLabelH,
-            labelFlags, kSelAction_StartItem, "MENUITEM_DLSS_REFLEX_CHOICE",
+            labelFlags, 0, "",
             "Low Latency mode (required when Frame Generation is On)");
     }
     if (EqualsNoCase(id, "MENUITEM_DLSS_REFLEX_CHOICE")) {
@@ -777,7 +795,7 @@ void* CreateDlssSubmenuItem(const char* id) {
     // Row 5: HDR (On/Off)
     if (EqualsNoCase(id, "MENUITEM_DLSS_HDR")) {
         return CreateTextItem(id, tplLbl, "HDR", kLabelX, RowY(5), kLabelW, kLabelH,
-            labelFlags, kSelAction_StartItem, "MENUITEM_DLSS_HDR_CHOICE",
+            labelFlags, 0, "",
             "Native High Dynamic Range display output");
     }
     if (EqualsNoCase(id, "MENUITEM_DLSS_HDR_CHOICE")) {
@@ -787,7 +805,7 @@ void* CreateDlssSubmenuItem(const char* id) {
     // Row 6: Peak Brightness (slider 0..2000 nits, default 1000)
     if (EqualsNoCase(id, "MENUITEM_DLSS_PEAK")) {
         return CreateTextItem(id, tplLbl, "Peak Brightness", kLabelX, RowY(6), kLabelW, kLabelH,
-            labelFlags, kSelAction_StartItem, "MENUITEM_DLSS_PEAK_SLIDER",
+            labelFlags, 0, "",
             "Display peak HDR luminance (0 - 2000 nits)");
     }
     if (EqualsNoCase(id, "MENUITEM_DLSS_PEAK_SLIDER")) {
@@ -800,7 +818,7 @@ void* CreateDlssSubmenuItem(const char* id) {
     // Row 7: Game Brightness (slider 0..2000 nits, default 200)
     if (EqualsNoCase(id, "MENUITEM_DLSS_BRIGHT")) {
         return CreateTextItem(id, tplLbl, "Game Brightness", kLabelX, RowY(7), kLabelW, kLabelH,
-            labelFlags, kSelAction_StartItem, "MENUITEM_DLSS_BRIGHT_SLIDER",
+            labelFlags, 0, "",
             "HDR Paper White & UI brightness (0 - 2000 nits)");
     }
     if (EqualsNoCase(id, "MENUITEM_DLSS_BRIGHT_SLIDER")) {
@@ -813,7 +831,7 @@ void* CreateDlssSubmenuItem(const char* id) {
     // Row 8: Color Space (HDR10 (PQ)/scRGB)
     if (EqualsNoCase(id, "MENUITEM_DLSS_CSPACE")) {
         return CreateTextItem(id, tplLbl, "Color Space", kLabelX, RowY(8), kLabelW, kLabelH,
-            labelFlags, kSelAction_StartItem, "MENUITEM_DLSS_CSPACE_CHOICE",
+            labelFlags, 0, "",
             "HDR10 PQ (Rec.2020, recommended for FG) or scRGB FP16");
     }
     if (EqualsNoCase(id, "MENUITEM_DLSS_CSPACE_CHOICE")) {
@@ -823,7 +841,7 @@ void* CreateDlssSubmenuItem(const char* id) {
     // Row 9: Tonemapping (ACES HDR/Neutral HDR)
     if (EqualsNoCase(id, "MENUITEM_DLSS_TONEMAP")) {
         return CreateTextItem(id, tplLbl, "Tonemapping", kLabelX, RowY(9), kLabelW, kLabelH,
-            labelFlags, kSelAction_StartItem, "MENUITEM_DLSS_TONEMAP_CHOICE",
+            labelFlags, 0, "",
             "ACES HDR (filmic AP1) or Neutral HDR (hue-preserving)");
     }
     if (EqualsNoCase(id, "MENUITEM_DLSS_TONEMAP_CHOICE")) {
@@ -849,12 +867,14 @@ void* CreateDlssSubmenuItem(const char* id) {
 // Detours Hooks
 // ============================================================================
 using PFN_Menu_SetByScript = void(__thiscall*)(void*, const G2ZString&);
+using PFN_Menu_HandleEvent = int(__thiscall*)(void*, int);
 using PFN_Menu_ScreenInit  = void(__thiscall*)(void*);
 using PFN_Item_Create      = void*(__cdecl*)(const G2ZString&);
 using PFN_Choice_Toggle    = int(__thiscall*)(void*, int, int);
 using PFN_Slider_Toggle    = int(__thiscall*)(void*, int, int);
 
 PFN_Menu_SetByScript g_origMenuSetByScript = reinterpret_cast<PFN_Menu_SetByScript>(kAddr_zCMenu_SetByScript);
+PFN_Menu_HandleEvent g_origMenuHandleEvent = reinterpret_cast<PFN_Menu_HandleEvent>(kAddr_zCMenu_HandleEvent);
 PFN_Menu_ScreenInit  g_origMenuScreenInit  = reinterpret_cast<PFN_Menu_ScreenInit>(kAddr_zCMenu_ScreenInit);
 PFN_Item_Create      g_origItemCreate      = reinterpret_cast<PFN_Item_Create>(kAddr_zCMenuItem_Create);
 PFN_Choice_Toggle    g_origChoiceToggle    = reinterpret_cast<PFN_Choice_Toggle>(kAddr_zCMenuItemChoice_Toggle);
@@ -952,6 +972,41 @@ void __fastcall Hook_zCMenu_SetByScript(void* self, void* /*edx*/, const G2ZStri
     }
 }
 
+int __fastcall Hook_zCMenu_HandleEvent(void* self, void* /*edx*/, int key) {
+    if (self && EqualsNoCase(StrFieldAt(self, kMenuOff_Name).CStr(), kMenuName_Dlss)) {
+        // ZenGin key codes: 0x1C=KEY_RETURN, 0x9C=KEY_NUMPADENTER, 0x20C=MOUSE_BUTTONLEFT,
+        // 0xCB=KEY_LEFT, 0xCD=KEY_RIGHT
+        const bool isActivate = (key == 0x1C || key == 0x9C || key == 0x20C);
+        const bool isLeft     = (key == 0xCB);
+        const bool isRight    = (key == 0xCD);
+
+        if (isActivate || isLeft || isRight) {
+            const int sel = FieldAt<int>(self, kMenuOff_MainSel);
+            const auto& list = FieldAt<G2ZPtrArray>(self, kMenuOff_ListItems);
+            if (sel >= 0 && sel < list.numInArray && list.array && list.array[sel]) {
+                void* activeItem = list.array[sel];
+                const int activeFlags = FieldAt<int>(activeItem, kItemOff_ItemFlags);
+                if ((activeFlags & kFlag_EffectsNext) && (sel + 1) < list.numInArray && list.array[sel + 1]) {
+                    void* nextItem = list.array[sel + 1];
+                    const int nextType = FieldAt<int>(nextItem, kItemOff_Type);
+                    if (nextType == kMenuItemType_ChoiceBox) {
+                        // Cycle smoothly with wrap-around on Left/Right AND Enter/Left-Click
+                        const int step = isLeft ? -1 : 1;
+                        void** vtbl = *reinterpret_cast<void***>(nextItem);
+                        reinterpret_cast<int(__thiscall*)(void*, int, int)>(vtbl[13])(nextItem, step, 1);
+                        return 1;
+                    }
+                    if (nextType == kMenuItemType_Slider && isActivate) {
+                        // Sliders adjust directly via Left/Right arrows (no dead modal loop on Enter/Click)
+                        return 1;
+                    }
+                }
+            }
+        }
+    }
+    return g_origMenuHandleEvent(self, key);
+}
+
 void __fastcall Hook_zCMenu_ScreenInit(void* self, void* /*edx*/) {
     const char* menuName = StrFieldAt(self, kMenuOff_Name).CStr();
     if (EqualsNoCase(menuName, kMenuName_Options)) {
@@ -1018,6 +1073,7 @@ void G2DLSSMenu::InstallHooks() {
     s_installed = true;
 
     DetourAttach(&reinterpret_cast<PVOID&>(g_origMenuSetByScript), Hook_zCMenu_SetByScript);
+    DetourAttach(&reinterpret_cast<PVOID&>(g_origMenuHandleEvent), Hook_zCMenu_HandleEvent);
     DetourAttach(&reinterpret_cast<PVOID&>(g_origMenuScreenInit),  Hook_zCMenu_ScreenInit);
     DetourAttach(&reinterpret_cast<PVOID&>(g_origItemCreate),      Hook_zCMenuItem_Create);
     DetourAttach(&reinterpret_cast<PVOID&>(g_origChoiceToggle),    Hook_zCMenuItemChoice_ToggleValue);
