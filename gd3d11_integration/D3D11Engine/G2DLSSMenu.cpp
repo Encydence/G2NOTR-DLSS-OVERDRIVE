@@ -25,6 +25,8 @@ namespace {
 // All addresses & struct offsets verified directly against Gothic2.exe (2.6).
 // ============================================================================
 constexpr uintptr_t kAddr_OperatorNew              = 0x00565F50;
+constexpr uintptr_t kAddr_OperatorNewArray         = 0x00565F70;
+constexpr uintptr_t kAddr_OperatorDeleteArray      = 0x00565F80;
 constexpr uintptr_t kAddr_zSTRING_CtorEmpty        = 0x00402AF0;
 constexpr uintptr_t kAddr_zSTRING_CtorCStr         = 0x004010C0;
 constexpr uintptr_t kAddr_zSTRING_Dtor             = 0x00401160;
@@ -34,6 +36,7 @@ constexpr uintptr_t kAddr_zSTRING_Clear            = 0x0059D010;
 constexpr uintptr_t kAddr_zCMenu_SetByScript       = 0x004DB320;
 constexpr uintptr_t kAddr_zCMenu_ScreenInit        = 0x004DCDE0;
 
+constexpr uintptr_t kAddr_zCMenuItem_Release       = 0x0047D620;
 constexpr uintptr_t kAddr_zCMenuItem_GetByName     = 0x004DE5F0;
 constexpr uintptr_t kAddr_zCMenuItem_Create        = 0x004DE7C0;
 constexpr uintptr_t kAddr_zCMenuItem_InitView      = 0x004E0280;
@@ -58,11 +61,13 @@ constexpr size_t kSizeof_zCMenuItemChoice = 0x418;
 // zCMenu field offsets (sizeof = 0xCC4)
 constexpr size_t kMenuOff_ItemID          = 0x058; // zSTRING itemID[150]
 constexpr size_t kMenuOff_Name            = 0xC28; // zSTRING name
+constexpr size_t kMenuOff_ListItems       = 0xCB8; // zCArray<zCMenuItem*> m_listItems
 constexpr int    kMenuMaxItems            = 150;
 
 // zCMenuItem field offsets (sizeof = 0x408)
 constexpr size_t kItemOff_FontName        = 0x100; // zSTRING
-constexpr size_t kItemOff_Text0           = 0x114; // zSTRING[10]
+constexpr size_t kItemOff_Text0           = 0x114; // zSTRING[10] (m_parText[0] = label)
+constexpr size_t kItemOff_Text1           = 0x128; // zSTRING     (m_parText[1] = bottom description hint)
 constexpr size_t kItemOff_BackPic         = 0x1DC; // zSTRING
 constexpr size_t kItemOff_AlphaMode       = 0x1F0; // zSTRING
 constexpr size_t kItemOff_Alpha           = 0x204; // int
@@ -155,6 +160,70 @@ void* G2Alloc(size_t bytes) {
     return reinterpret_cast<void*(__cdecl*)(size_t)>(kAddr_OperatorNew)(bytes);
 }
 
+void* G2AllocArray(size_t bytes) {
+    return reinterpret_cast<void*(__cdecl*)(size_t)>(kAddr_OperatorNewArray)(bytes);
+}
+
+void G2FreeArray(void* ptr) {
+    if (ptr) {
+        reinterpret_cast<void(__cdecl*)(void*)>(kAddr_OperatorDeleteArray)(ptr);
+    }
+}
+
+void G2ReleaseItem(void* item) {
+    if (item) {
+        reinterpret_cast<void(__thiscall*)(void*)>(kAddr_zCMenuItem_Release)(item);
+    }
+}
+
+// Exact ZenGin zCArray<void*> layout (12 bytes: array, numAlloc, numInArray)
+struct G2ZPtrArray {
+    void** array;
+    int    numAlloc;
+    int    numInArray;
+};
+
+static_assert(sizeof(G2ZPtrArray) == 12, "ZenGin zCArray must be exactly 12 bytes");
+
+void G2PtrArrayEnsureCap(G2ZPtrArray& arr, int needed) {
+    if (needed <= arr.numAlloc) {
+        return;
+    }
+    int newAlloc = (arr.numAlloc < 16) ? (arr.numAlloc + 16) : (arr.numAlloc + arr.numAlloc / 2);
+    if (newAlloc < needed) {
+        newAlloc = needed;
+    }
+    void** newBuf = static_cast<void**>(G2AllocArray(static_cast<size_t>(newAlloc) * sizeof(void*)));
+    if (!newBuf) {
+        return;
+    }
+    for (int i = 0; i < arr.numInArray; ++i) {
+        newBuf[i] = arr.array[i];
+    }
+    G2FreeArray(arr.array);
+    arr.array = newBuf;
+    arr.numAlloc = newAlloc;
+}
+
+void G2PtrArrayInsertAt(G2ZPtrArray& arr, int idx, void* val) {
+    if (!val) return;
+    if (idx < 0) idx = 0;
+    if (idx > arr.numInArray) idx = arr.numInArray;
+    G2PtrArrayEnsureCap(arr, arr.numInArray + 1);
+    if (!arr.array || arr.numInArray + 1 > arr.numAlloc) {
+        return;
+    }
+    for (int i = arr.numInArray; i > idx; --i) {
+        arr.array[i] = arr.array[i - 1];
+    }
+    arr.array[idx] = val;
+    ++arr.numInArray;
+}
+
+void G2PtrArrayPushBack(G2ZPtrArray& arr, void* val) {
+    G2PtrArrayInsertAt(arr, arr.numInArray, val);
+}
+
 void* G2GetItemByName(const char* name) {
     G2ZString zs(name);
     return reinterpret_cast<void*(__cdecl*)(const G2ZString&)>(kAddr_zCMenuItem_GetByName)(zs);
@@ -230,8 +299,8 @@ constexpr const char* kDlssMenuItemIds[] = {
 };
 
 // Virtual 8192x8192 layout coordinates for MENU_OPT_DLSS
-constexpr int kRowStartY = 1600;
-constexpr int kRowStepY  = 520;
+constexpr int kRowStartY = 1550;
+constexpr int kRowStepY  = 510;
 constexpr int kLabelX    = 900;
 constexpr int kLabelW    = 3600;
 constexpr int kLabelH    = 430;
@@ -467,7 +536,8 @@ void* CreateTextItem(
     int x, int y, int w, int h,
     int flags,
     int selAction = 0,
-    const char* selActionStr = "") {
+    const char* selActionStr = "",
+    const char* infoHint = "") {
     void* mem = G2Alloc(kSizeof_zCMenuItemText);
     if (!mem) return nullptr;
     G2ZString zId(id);
@@ -475,6 +545,9 @@ void* CreateTextItem(
 
     StrFieldAt(mem, kItemOff_FontName).Assign(font);
     StrFieldAt(mem, kItemOff_Text0).Assign(text);
+    if (infoHint && infoHint[0]) {
+        StrFieldAt(mem, kItemOff_Text1).Assign(infoHint);
+    }
     StrFieldAt(mem, kItemOff_BackPic).Assign("");
     StrFieldAt(mem, kItemOff_AlphaMode).Assign("BLEND");
     FieldAt<int>(mem, kItemOff_Alpha)     = 255;
@@ -541,47 +614,61 @@ void* CreateSliderItem(const char* id, int rowIndex) {
     return mem;
 }
 
-void* CreateOptDlssEntry() {
+void* CreateOptDlssEntry(void* optionsMenu) {
     // Match exact Gothic 2 "Options" menu item styling & dynamic vertical position
-    void* refVideo    = G2GetItemByName("MENUITEM_OPT_VIDEO");
-    void* refAudio    = G2GetItemByName("MENUITEM_OPT_AUDIO");
-    void* refControls = G2GetItemByName("MENUITEM_OPT_CONTROLS");
-    void* refExt      = G2GetItemByName("MENUITEM_OPT_EXT");
-    void* refBack     = G2GetItemByName("MENUITEM_OPT_BACK");
+    // by inspecting every existing item already built in MENU_OPTIONS->m_listItems!
+    void* styleRef = G2GetItemByName("MENUITEM_OPT_CONTROLS");
+    if (!styleRef) styleRef = G2GetItemByName("MENUITEM_OPT_VIDEO");
+    if (!styleRef) styleRef = G2GetItemByName("MENUITEM_OPT_GAME");
 
-    void* styleRef = refControls ? refControls : (refVideo ? refVideo : refAudio);
     const char* font = styleRef ? StrFieldAt(styleRef, kItemOff_FontName).CStr() : "font_old_20_white.tga";
     if (!font || !font[0]) font = "font_old_20_white.tga";
 
-    int posX  = styleRef ? FieldAt<int>(styleRef, kItemOff_PosX)      : 0;
-    int dimX  = styleRef ? FieldAt<int>(styleRef, kItemOff_DimX)      : 8192;
-    int dimY  = styleRef ? FieldAt<int>(styleRef, kItemOff_DimY)      : 600;
-    int flags = styleRef ? FieldAt<int>(styleRef, kItemOff_ItemFlags) : (kFlag_Chromakeyed | kFlag_Transparent | kFlag_Selectable | kFlag_TxtCenter);
+    const int posX  = styleRef ? FieldAt<int>(styleRef, kItemOff_PosX)      : 0;
+    const int dimX  = styleRef ? FieldAt<int>(styleRef, kItemOff_DimX)      : 8192;
+    const int dimY  = styleRef ? FieldAt<int>(styleRef, kItemOff_DimY)      : 550;
+    const int flags = styleRef ? FieldAt<int>(styleRef, kItemOff_ItemFlags)
+                               : (kFlag_Chromakeyed | kFlag_Transparent | kFlag_Selectable | kFlag_TxtCenter);
 
-    // Find lowest existing option item above BACK
-    int maxY = 4700;
-    int stepY = 550;
-    if (refVideo && refAudio) {
-        const int d = FieldAt<int>(refAudio, kItemOff_PosY) - FieldAt<int>(refVideo, kItemOff_PosY);
-        if (d >= 300 && d <= 900) stepY = d;
-    }
-    void* candidates[4] = { refVideo, refAudio, refControls, refExt };
-    bool foundAny = false;
-    for (void* c : candidates) {
-        if (c) {
-            const int cy = FieldAt<int>(c, kItemOff_PosY);
-            if (!foundAny || cy > maxY) {
-                maxY = cy;
+    int lowestBottomY = 5800;
+    void* backItem = G2GetItemByName("MENUITEM_OPT_BACK");
+
+    if (optionsMenu) {
+        const auto& list = FieldAt<G2ZPtrArray>(optionsMenu, kMenuOff_ListItems);
+        bool foundAny = false;
+        for (int i = 0; i < list.numInArray; ++i) {
+            void* it = list.array ? list.array[i] : nullptr;
+            if (!it) continue;
+            const char* itId = StrFieldAt(it, kItemOff_Id).CStr();
+            if (EqualsNoCase(itId, "MENUITEM_OPT_BACK")) {
+                backItem = it;
+                continue;
+            }
+            if (EqualsNoCase(itId, "MENUITEM_OPT_HEADING") || EqualsNoCase(itId, "MENUITEM_OPT_HEADLINE")) {
+                continue;
+            }
+            const int iy = FieldAt<int>(it, kItemOff_PosY);
+            const int ih = std::max(250, FieldAt<int>(it, kItemOff_DimY));
+            const int bottom = iy + ih;
+            if (!foundAny || bottom > lowestBottomY) {
+                lowestBottomY = bottom;
                 foundAny = true;
             }
         }
     }
 
-    int posY = maxY + stepY;
-    if (refBack) {
-        const int backY = FieldAt<int>(refBack, kItemOff_PosY);
-        if (posY > backY - 450) {
-            posY = std::max(maxY + 350, backY - 450);
+    // Place cleanly right below "[ Ust. wlasne ]" and above "Wroc"
+    int posY = lowestBottomY + 90;
+    if (backItem) {
+        const int backY = FieldAt<int>(backItem, kItemOff_PosY);
+        const int neededBackY = posY + std::min(dimY, 520) + 80;
+        if (backY < neededBackY) {
+            const int newBackY = std::min(7200, neededBackY);
+            FieldAt<int>(backItem, kItemOff_PosY) = newBackY;
+            reinterpret_cast<void(__thiscall*)(void*)>(kAddr_zCMenuItem_InitView)(backItem);
+            if (posY > newBackY - 460) {
+                posY = newBackY - 460;
+            }
         }
     }
 
@@ -592,7 +679,8 @@ void* CreateOptDlssEntry() {
         posX, posY, dimX, dimY,
         flags | kFlag_Selectable,
         kSelAction_StartMenu,
-        kMenuName_Dlss);
+        kMenuName_Dlss,
+        "DLSS 4.5, Frame Generation, NVIDIA Reflex & Native HDR");
 }
 
 void* CreateDlssSubmenuItem(const char* id) {
@@ -609,7 +697,8 @@ void* CreateDlssSubmenuItem(const char* id) {
     // Row 0: DLSS Upscaling (On/Off)
     if (EqualsNoCase(id, "MENUITEM_DLSS_ENABLE")) {
         return CreateTextItem(id, "DLSS Upscaling", font10, kLabelX, RowY(0), kLabelW, kLabelH,
-            labelFlags, kSelAction_StartItem, "MENUITEM_DLSS_ENABLE_CHOICE");
+            labelFlags, kSelAction_StartItem, "MENUITEM_DLSS_ENABLE_CHOICE",
+            "NVIDIA DLSS 4.5 (Model M) Super Resolution & DLAA");
     }
     if (EqualsNoCase(id, "MENUITEM_DLSS_ENABLE_CHOICE")) {
         return CreateChoiceItem(id, "Off|On", 0);
@@ -618,7 +707,8 @@ void* CreateDlssSubmenuItem(const char* id) {
     // Row 1: Upscaling Preset (DLAA/Quality/Balanced/Performance/Ultra Performance)
     if (EqualsNoCase(id, "MENUITEM_DLSS_PRESET")) {
         return CreateTextItem(id, "Upscaling Preset", font10, kLabelX, RowY(1), kLabelW, kLabelH,
-            labelFlags, kSelAction_StartItem, "MENUITEM_DLSS_PRESET_CHOICE");
+            labelFlags, kSelAction_StartItem, "MENUITEM_DLSS_PRESET_CHOICE",
+            "Internal render resolution preset for DLSS Model M");
     }
     if (EqualsNoCase(id, "MENUITEM_DLSS_PRESET_CHOICE")) {
         return CreateChoiceItem(id, "DLAA|Quality|Balanced|Performance|Ultra Performance", 1);
@@ -627,7 +717,8 @@ void* CreateDlssSubmenuItem(const char* id) {
     // Row 2: DLSS Frame Generation (On/Off)
     if (EqualsNoCase(id, "MENUITEM_DLSS_FG")) {
         return CreateTextItem(id, "DLSS Frame Generation", font10, kLabelX, RowY(2), kLabelW, kLabelH,
-            labelFlags, kSelAction_StartItem, "MENUITEM_DLSS_FG_CHOICE");
+            labelFlags, kSelAction_StartItem, "MENUITEM_DLSS_FG_CHOICE",
+            "AI Frame Generation & Multi-Frame Generation");
     }
     if (EqualsNoCase(id, "MENUITEM_DLSS_FG_CHOICE")) {
         return CreateChoiceItem(id, "Off|On", 2);
@@ -636,7 +727,8 @@ void* CreateDlssSubmenuItem(const char* id) {
     // Row 3: Frame Generation Mode (2x/3x/4x/5x/6x)
     if (EqualsNoCase(id, "MENUITEM_DLSS_FGMULT")) {
         return CreateTextItem(id, "Frame Generation Mode", font10, kLabelX, RowY(3), kLabelW, kLabelH,
-            labelFlags, kSelAction_StartItem, "MENUITEM_DLSS_FGMULT_CHOICE");
+            labelFlags, kSelAction_StartItem, "MENUITEM_DLSS_FGMULT_CHOICE",
+            "Frame Generation multiplier (up to 6x on RTX 50)");
     }
     if (EqualsNoCase(id, "MENUITEM_DLSS_FGMULT_CHOICE")) {
         const G2DLSS_MenuSettings s = LoadCurrentSettings();
@@ -647,7 +739,8 @@ void* CreateDlssSubmenuItem(const char* id) {
     // Row 4: NVIDIA Reflex (On/On+Boost if FG On; Off/On/On+Boost if FG Off)
     if (EqualsNoCase(id, "MENUITEM_DLSS_REFLEX")) {
         return CreateTextItem(id, "NVIDIA Reflex", font10, kLabelX, RowY(4), kLabelW, kLabelH,
-            labelFlags, kSelAction_StartItem, "MENUITEM_DLSS_REFLEX_CHOICE");
+            labelFlags, kSelAction_StartItem, "MENUITEM_DLSS_REFLEX_CHOICE",
+            "Low Latency mode (required when Frame Generation is On)");
     }
     if (EqualsNoCase(id, "MENUITEM_DLSS_REFLEX_CHOICE")) {
         const G2DLSS_MenuSettings s = LoadCurrentSettings();
@@ -657,7 +750,8 @@ void* CreateDlssSubmenuItem(const char* id) {
     // Row 5: HDR (On/Off)
     if (EqualsNoCase(id, "MENUITEM_DLSS_HDR")) {
         return CreateTextItem(id, "HDR", font10, kLabelX, RowY(5), kLabelW, kLabelH,
-            labelFlags, kSelAction_StartItem, "MENUITEM_DLSS_HDR_CHOICE");
+            labelFlags, kSelAction_StartItem, "MENUITEM_DLSS_HDR_CHOICE",
+            "Native High Dynamic Range display output");
     }
     if (EqualsNoCase(id, "MENUITEM_DLSS_HDR_CHOICE")) {
         return CreateChoiceItem(id, "Off|On", 5);
@@ -666,7 +760,8 @@ void* CreateDlssSubmenuItem(const char* id) {
     // Row 6: Peak Brightness (slider 0..2000 nits, default 1000)
     if (EqualsNoCase(id, "MENUITEM_DLSS_PEAK")) {
         return CreateTextItem(id, "Peak Brightness", font10, kLabelX, RowY(6), kLabelW, kLabelH,
-            labelFlags, kSelAction_StartItem, "MENUITEM_DLSS_PEAK_SLIDER");
+            labelFlags, kSelAction_StartItem, "MENUITEM_DLSS_PEAK_SLIDER",
+            "Display peak HDR luminance (0 - 2000 nits)");
     }
     if (EqualsNoCase(id, "MENUITEM_DLSS_PEAK_SLIDER")) {
         return CreateSliderItem(id, 6);
@@ -678,7 +773,8 @@ void* CreateDlssSubmenuItem(const char* id) {
     // Row 7: Game Brightness (slider 0..2000 nits, default 200)
     if (EqualsNoCase(id, "MENUITEM_DLSS_BRIGHT")) {
         return CreateTextItem(id, "Game Brightness", font10, kLabelX, RowY(7), kLabelW, kLabelH,
-            labelFlags, kSelAction_StartItem, "MENUITEM_DLSS_BRIGHT_SLIDER");
+            labelFlags, kSelAction_StartItem, "MENUITEM_DLSS_BRIGHT_SLIDER",
+            "HDR Paper White & UI brightness (0 - 2000 nits)");
     }
     if (EqualsNoCase(id, "MENUITEM_DLSS_BRIGHT_SLIDER")) {
         return CreateSliderItem(id, 7);
@@ -690,7 +786,8 @@ void* CreateDlssSubmenuItem(const char* id) {
     // Row 8: Color Space (HDR10 (PQ)/scRGB)
     if (EqualsNoCase(id, "MENUITEM_DLSS_CSPACE")) {
         return CreateTextItem(id, "Color Space", font10, kLabelX, RowY(8), kLabelW, kLabelH,
-            labelFlags, kSelAction_StartItem, "MENUITEM_DLSS_CSPACE_CHOICE");
+            labelFlags, kSelAction_StartItem, "MENUITEM_DLSS_CSPACE_CHOICE",
+            "HDR10 PQ (Rec.2020, recommended for FG) or scRGB FP16");
     }
     if (EqualsNoCase(id, "MENUITEM_DLSS_CSPACE_CHOICE")) {
         return CreateChoiceItem(id, "HDR10 (PQ)|scRGB", 8);
@@ -699,7 +796,8 @@ void* CreateDlssSubmenuItem(const char* id) {
     // Row 9: Tonemapping (ACES HDR/Neutral HDR)
     if (EqualsNoCase(id, "MENUITEM_DLSS_TONEMAP")) {
         return CreateTextItem(id, "Tonemapping", font10, kLabelX, RowY(9), kLabelW, kLabelH,
-            labelFlags, kSelAction_StartItem, "MENUITEM_DLSS_TONEMAP_CHOICE");
+            labelFlags, kSelAction_StartItem, "MENUITEM_DLSS_TONEMAP_CHOICE",
+            "ACES HDR (filmic AP1) or Neutral HDR (hue-preserving)");
     }
     if (EqualsNoCase(id, "MENUITEM_DLSS_TONEMAP_CHOICE")) {
         return CreateChoiceItem(id, "ACES HDR|Neutral HDR", 9);
@@ -712,7 +810,7 @@ void* CreateDlssSubmenuItem(const char* id) {
             const char* loc = StrFieldAt(refBack, kItemOff_Text0).CStr();
             if (loc && loc[0]) backLabel = loc;
         }
-        return CreateTextItem(id, backLabel, font20, 1000, 7100, 6192, 600,
+        return CreateTextItem(id, backLabel, font20, 1000, 6850, 6192, 550,
             kFlag_Chromakeyed | kFlag_Transparent | kFlag_Selectable | kFlag_TxtCenter,
             kSelAction_Back, "");
     }
@@ -735,6 +833,56 @@ PFN_Item_Create      g_origItemCreate      = reinterpret_cast<PFN_Item_Create>(k
 PFN_Choice_Toggle    g_origChoiceToggle    = reinterpret_cast<PFN_Choice_Toggle>(kAddr_zCMenuItemChoice_Toggle);
 PFN_Slider_Toggle    g_origSliderToggle    = reinterpret_cast<PFN_Slider_Toggle>(kAddr_zCMenuItemSlider_Toggle);
 
+void* __cdecl Hook_zCMenuItem_Create(const G2ZString& name);
+
+void* g_activeOptionsMenuForCreate = nullptr;
+
+void EnsureOptDlssInMenu(void* menu) {
+    if (!menu) return;
+    auto& list = FieldAt<G2ZPtrArray>(menu, kMenuOff_ListItems);
+
+    int backListIdx = -1;
+    for (int i = 0; i < list.numInArray; ++i) {
+        void* it = list.array ? list.array[i] : nullptr;
+        if (!it) continue;
+        const char* itId = StrFieldAt(it, kItemOff_Id).CStr();
+        if (EqualsNoCase(itId, kItemId_OptDlss)) {
+            return;
+        }
+        if (EqualsNoCase(itId, "MENUITEM_OPT_BACK")) {
+            backListIdx = i;
+        }
+    }
+
+    g_activeOptionsMenuForCreate = menu;
+    G2ZString zOptId(kItemId_OptDlss);
+    void* dlssEntry = Hook_zCMenuItem_Create(zOptId);
+    g_activeOptionsMenuForCreate = nullptr;
+
+    if (dlssEntry) {
+        const int insertListIdx = (backListIdx >= 0) ? backListIdx : list.numInArray;
+        G2PtrArrayInsertAt(list, insertListIdx, dlssEntry);
+
+        auto* items = reinterpret_cast<G2ZString*>(static_cast<uint8_t*>(menu) + kMenuOff_ItemID);
+        int lastNonEmpty = -1;
+        int backStrIdx = -1;
+        for (int i = 0; i < kMenuMaxItems; ++i) {
+            const char* s = items[i].CStr();
+            if (s && s[0]) {
+                if (EqualsNoCase(s, "MENUITEM_OPT_BACK")) backStrIdx = i;
+                lastNonEmpty = i;
+            }
+        }
+        if (lastNonEmpty < kMenuMaxItems - 1) {
+            const int insertStrIdx = (backStrIdx >= 0) ? backStrIdx : (lastNonEmpty + 1);
+            for (int i = lastNonEmpty + 1; i > insertStrIdx; --i) {
+                items[i].Assign(items[i - 1].CStr());
+            }
+            items[insertStrIdx].Assign(kItemId_OptDlss);
+        }
+    }
+}
+
 void __fastcall Hook_zCMenu_SetByScript(void* self, void* /*edx*/, const G2ZString& name) {
     const char* menuName = name.CStr();
 
@@ -744,7 +892,17 @@ void __fastcall Hook_zCMenu_SetByScript(void* self, void* /*edx*/, const G2ZStri
         g_origMenuSetByScript(self, videoTemplate);
         StrFieldAt(self, kMenuOff_Name).Assign(kMenuName_Dlss);
 
-        // Replace item list with our 10 DLSS Overdrive settings + Headline + Back
+        // Release template items created by MENU_OPT_VIDEO inside zCMenu::SetByScript
+        auto& list = FieldAt<G2ZPtrArray>(self, kMenuOff_ListItems);
+        for (int i = 0; i < list.numInArray; ++i) {
+            if (list.array && list.array[i]) {
+                G2ReleaseItem(list.array[i]);
+            }
+        }
+        list.numInArray = 0;
+
+        // Replace itemID[] AND m_listItems with our 10 DLSS Overdrive settings + Headline + Back!
+        // (ZenGin creates m_listItems INSIDE SetByScript, NOT inside ScreenInit!)
         auto* items = reinterpret_cast<G2ZString*>(static_cast<uint8_t*>(self) + kMenuOff_ItemID);
         for (int i = 0; i < kMenuMaxItems; ++i) {
             items[i].Clear();
@@ -752,6 +910,10 @@ void __fastcall Hook_zCMenu_SetByScript(void* self, void* /*edx*/, const G2ZStri
         const int count = static_cast<int>(sizeof(kDlssMenuItemIds) / sizeof(kDlssMenuItemIds[0]));
         for (int i = 0; i < count && i < kMenuMaxItems; ++i) {
             items[i].Assign(kDlssMenuItemIds[i]);
+            G2ZString zId(kDlssMenuItemIds[i]);
+            if (void* it = Hook_zCMenuItem_Create(zId)) {
+                G2PtrArrayPushBack(list, it);
+            }
         }
         return;
     }
@@ -759,37 +921,16 @@ void __fastcall Hook_zCMenu_SetByScript(void* self, void* /*edx*/, const G2ZStri
     g_origMenuSetByScript(self, name);
 
     if (EqualsNoCase(menuName, kMenuName_Options)) {
-        auto* items = reinterpret_cast<G2ZString*>(static_cast<uint8_t*>(self) + kMenuOff_ItemID);
-
-        // Avoid duplicate insertion
-        int lastNonEmpty = -1;
-        int backIdx = -1;
-        for (int i = 0; i < kMenuMaxItems; ++i) {
-            const char* s = items[i].CStr();
-            if (s && s[0]) {
-                if (EqualsNoCase(s, kItemId_OptDlss)) {
-                    return;
-                }
-                if (EqualsNoCase(s, "MENUITEM_OPT_BACK")) {
-                    backIdx = i;
-                }
-                lastNonEmpty = i;
-            }
-        }
-
-        if (lastNonEmpty < kMenuMaxItems - 1) {
-            const int insertIdx = (backIdx >= 0) ? backIdx : (lastNonEmpty + 1);
-            for (int i = lastNonEmpty + 1; i > insertIdx; --i) {
-                items[i].Assign(items[i - 1].CStr());
-            }
-            items[insertIdx].Assign(kItemId_OptDlss);
-        }
+        EnsureOptDlssInMenu(self);
     }
 }
 
 void __fastcall Hook_zCMenu_ScreenInit(void* self, void* /*edx*/) {
-    g_origMenuScreenInit(self);
     const char* menuName = StrFieldAt(self, kMenuOff_Name).CStr();
+    if (EqualsNoCase(menuName, kMenuName_Options)) {
+        EnsureOptDlssInMenu(self);
+    }
+    g_origMenuScreenInit(self);
     if (EqualsNoCase(menuName, kMenuName_Dlss)) {
         SyncAllDlssMenuItems(true);
     }
@@ -809,7 +950,7 @@ void* __cdecl Hook_zCMenuItem_Create(const G2ZString& name) {
     }
 
     if (EqualsNoCase(id, kItemId_OptDlss)) {
-        return CreateOptDlssEntry();
+        return CreateOptDlssEntry(g_activeOptionsMenuForCreate);
     }
     return CreateDlssSubmenuItem(id);
 }
