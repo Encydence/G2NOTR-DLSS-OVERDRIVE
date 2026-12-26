@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="180" viewBox="0 0 840 180" role="img" aria-label="G2NOTR-DLSS-OVERDRIVE — Gothic II: Night of the Raven: DLSS 4.5, Frame Generation, NVIDIA Reflex, Native HDR">
+  <defs>
+    <linearGradient id="bg-light" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#f6f8fa" />
+    </linearGradient>
+    <radialGradient id="glow-light" cx="84%" cy="52%" r="34%">
+      <stop offset="0%" stop-color="#5a8f00" stop-opacity="0.08" />
+      <stop offset="100%" stop-color="#5a8f00" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="curve-light" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#afb8c1" />
+      <stop offset="55%" stop-color="#6e7781" />
+      <stop offset="100%" stop-color="#5a8f00" />
+    </linearGradient>
+    <linearGradient id="frame-fill-light" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.96" />
+      <stop offset="100%" stop-color="#f6f8fa" stop-opacity="0.98" />
+    </linearGradient>
+  </defs>
+
+  <!-- Card background -->
+  <rect x="0.5" y="0.5" width="839" height="179" rx="12" fill="url(#bg-light)" stroke="#d0d7de" stroke-width="1" />
+  <rect x="0.5" y="0.5" width="839" height="179" rx="12" fill="url(#glow-light)" />
+
+  <!-- Subtle left typography block -->
+  <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+    <circle cx="51" cy="52" r="3" fill="#5a8f00" />
+    <text x="63" y="56" fill="#59636e" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="11" letter-spacing="2.2">GOTHIC II: NIGHT OF THE RAVEN</text>
+    <text x="48" y="99" fill="#1f2328" font-size="30" font-weight="600" letter-spacing="-0.6">G2NOTR-DLSS-OVERDRIVE</text>
+    <text x="48" y="131" fill="#59636e" font-size="12.5" letter-spacing="0.15">DLSS 4.5 (K · M · L)  ·  Frame Generation 2×–6×  ·  Reflex  ·  Native HDR</text>
+  </g>
+
+  <!-- Minimalist SwapChain / Frame-Gen / HDR curve motif -->
+  <g fill="none">
+    <!-- Frame N-2 -->
+    <rect x="646" y="38" width="114" height="72" rx="6" stroke="#d0d7de" stroke-width="1" opacity="0.8" />
+
+    <!-- Frame N-1 (interpolated / generated frame) -->
+    <rect x="662" y="54" width="114" height="72" rx="6" fill="#ffffff" fill-opacity="0.65" stroke="#5a8f00" stroke-width="1" stroke-dasharray="3 3" opacity="0.55" />
+
+    <!-- Frame N (output frame with HDR tone curve) -->
+    <rect x="678" y="70" width="114" height="72" rx="6" fill="url(#frame-fill-light)" stroke="#c2cbd4" stroke-width="1.2" />
+
+    <!-- Hairline internal pixel/luminance grid -->
+    <g stroke="#e6ebf1" stroke-width="0.75">
+      <line x1="706.5" y1="71" x2="706.5" y2="141" />
+      <line x1="735" y1="71" x2="735" y2="141" />
+      <line x1="763.5" y1="71" x2="763.5" y2="141" />
+      <line x1="679" y1="94" x2="791" y2="94" />
+      <line x1="679" y1="118" x2="791" y2="118" />
+    </g>
+
+    <!-- HDR PQ / tone-mapping curve -->
+    <path d="M 692 130 C 714 128, 728 112, 744 98 C 756 88, 767 84, 778 82" stroke="url(#curve-light)" stroke-width="1.75" stroke-linecap="round" />
+
+    <!-- Peak luminance node -->
+    <circle cx="778" cy="82" r="2.75" fill="#5a8f00" />
+    <circle cx="778" cy="82" r="6" stroke="#5a8f00" stroke-width="1" opacity="0.25" />
+  </g>
+</svg>
