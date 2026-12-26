@@ -1034,16 +1034,22 @@ bool D3D12Renderer::RenderAndPresent(
     const float hostCpuMs = static_cast<float>(std::chrono::duration<double, std::milli>(hostCpuEnd - hostCpuStart).count());
     smoothedHostCpuMs_ = (smoothedHostCpuMs_ <= 0.0f) ? hostCpuMs : (smoothedHostCpuMs_ * 0.85f + hostCpuMs * 0.15f);
 
-    // Log settled FPS + exact GPU/CPU stage timing once after each DLSS/FG mode change
+    // Log settled FPS + exact GPU/CPU stage timing once after each DLSS/Model/FG mode change
     static uint32_t s_lastPerfKey = 0xFFFFFFFFu;
     static uint32_t s_perfCountdown = 0;
-    const uint32_t perfKey = (settings.dlssMode & 0xFu) | ((settings.frameGenMode & 0xFu) << 4) | ((renderWidth_ & 0xFFFFu) << 8);
+    const uint32_t perfKey = (settings.dlssMode & 0xFu) |
+                             ((settings.dlssPreset & 0xFu) << 4) |
+                             ((settings.frameGenMode & 0xFu) << 8) |
+                             ((renderWidth_ & 0xFFFFu) << 12);
     if (perfKey != s_lastPerfKey) {
         s_lastPerfKey = perfKey;
         s_perfCountdown = 90;
     } else if (s_perfCountdown > 0 && --s_perfCountdown == 0) {
-        G2_LOG_INFO("[Perf] DLSS=%u(M) (%ux%u -> %ux%u) FG=%u(%ux) -> Native=%.1f FPS, Presented=%.1f FPS, PCL=%.1f ms | DLSS_GPU=%.2fms HDR_GPU=%.2fms HostGPU=%.2fms HostCPU=%.2fms",
-            settings.dlssMode, renderWidth_, renderHeight_, outputWidth_, outputHeight_,
+        const char modelChar = (settings.dlssPreset == static_cast<uint32_t>(ipc::DlssPreset::PresetK)) ? 'K'
+                             : (settings.dlssPreset == static_cast<uint32_t>(ipc::DlssPreset::PresetL)) ? 'L'
+                             : 'M';
+        G2_LOG_INFO("[Perf] DLSS=%u(%c) (%ux%u -> %ux%u) FG=%u(%ux) -> Native=%.1f FPS, Presented=%.1f FPS, PCL=%.1f ms | DLSS_GPU=%.2fms HDR_GPU=%.2fms HostGPU=%.2fms HostCPU=%.2fms",
+            settings.dlssMode, modelChar, renderWidth_, renderHeight_, outputWidth_, outputHeight_,
             outTelemetry.dlssgActive, outTelemetry.dlssgActiveMultiplier,
             outTelemetry.nativeFps, outTelemetry.presentedFps, outTelemetry.pcLatencyMs,
             smoothedDlssGpuMs_, smoothedHdrGpuMs_, smoothedTotalGpuMs_, smoothedHostCpuMs_);

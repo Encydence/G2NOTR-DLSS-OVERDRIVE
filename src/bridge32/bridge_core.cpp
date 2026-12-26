@@ -545,6 +545,13 @@ bool BridgeCore::GetMenuSettings(G2DLSS_MenuSettings* outSettings) const {
 
     outSettings->dlssEnabled = (s.dlssMode != static_cast<uint32_t>(ipc::DlssMode::Off)) ? 1u : 0u;
     outSettings->dlssPresetMode = (s.dlssMode >= 1u && s.dlssMode <= 5u) ? s.dlssMode : lastActiveDlssPreset_;
+    if (s.dlssPreset == static_cast<uint32_t>(ipc::DlssPreset::PresetK)) {
+        outSettings->dlssModel = 0u; // K
+    } else if (s.dlssPreset == static_cast<uint32_t>(ipc::DlssPreset::PresetL)) {
+        outSettings->dlssModel = 2u; // L
+    } else {
+        outSettings->dlssModel = 1u; // M (default)
+    }
     outSettings->fgEnabled = (s.frameGenMode != static_cast<uint32_t>(ipc::FrameGenMode::Off)) ? 1u : 0u;
     outSettings->fgMultiplier = std::clamp(s.frameGenMultiplier, 2u, 6u);
     outSettings->reflexMode = std::clamp(s.reflexMode, 0u, 2u);
@@ -595,7 +602,13 @@ bool BridgeCore::ApplyMenuSettings(const G2DLSS_MenuSettings* inSettings) {
     const uint32_t presetMode = std::clamp(inSettings->dlssPresetMode, 1u, 5u);
     lastActiveDlssPreset_ = presetMode;
     s.dlssMode = inSettings->dlssEnabled ? presetMode : static_cast<uint32_t>(ipc::DlssMode::Off);
-    s.dlssPreset = static_cast<uint32_t>(ipc::DlssPreset::PresetM);
+    if (inSettings->dlssModel == 0u) {
+        s.dlssPreset = static_cast<uint32_t>(ipc::DlssPreset::PresetK);
+    } else if (inSettings->dlssModel == 2u) {
+        s.dlssPreset = static_cast<uint32_t>(ipc::DlssPreset::PresetL);
+    } else {
+        s.dlssPreset = static_cast<uint32_t>(ipc::DlssPreset::PresetM);
+    }
 
     const uint32_t maxFg = (active_ && host_.SharedMem())
         ? std::clamp(host_.SharedMem()->telemetry.dlssgMaxGeneratedFrames + 1u, 2u, 6u)
@@ -642,8 +655,9 @@ bool BridgeCore::ApplyMenuSettings(const G2DLSS_MenuSettings* inSettings) {
             desiredRenderWidth_, desiredRenderHeight_);
     }
 
-    G2_LOG_INFO("[Menu] Applied: DLSS=%s, FG=%s(%ux), Reflex=%s, HDR=%s(%s, Peak=%.0f, Bright=%.0f)",
+    G2_LOG_INFO("[Menu] Applied: DLSS=%s(%s), FG=%s(%ux), Reflex=%s, HDR=%s(%s, Peak=%.0f, Bright=%.0f)",
         ConfigManager::DlssModeToString(static_cast<ipc::DlssMode>(s.dlssMode)),
+        ConfigManager::DlssPresetToString(static_cast<ipc::DlssPreset>(s.dlssPreset)),
         ConfigManager::FrameGenModeToString(static_cast<ipc::FrameGenMode>(s.frameGenMode)),
         s.frameGenMultiplier,
         ConfigManager::ReflexModeToString(static_cast<ipc::ReflexMode>(s.reflexMode)),

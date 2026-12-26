@@ -66,9 +66,15 @@ bool ConfigManager::Load(const std::wstring& iniPath) {
     config_.hostExecutable = ReadIniString(iniPath_, L"General", L"HostExecutable", L"G2_DLSS_Host64.exe");
 
     s.dlssMode = static_cast<uint32_t>(std::clamp(ReadIniInt(iniPath_, L"DLSS", L"Mode", 2), 0, 5));
-    // Exclusively use DLSS 4.5 Transformer Preset M across all modes for now
-    (void)ReadIniInt(iniPath_, L"DLSS", L"Preset", static_cast<int>(ipc::DlssPreset::PresetM));
-    s.dlssPreset = static_cast<uint32_t>(ipc::DlssPreset::PresetM);
+    // Support selectable DLSS Transformer models: K (11, RTX 20/30), M (13, RTX 40/50 default), L (12, RTX 40/50)
+    const int rawPreset = ReadIniInt(iniPath_, L"DLSS", L"Preset", static_cast<int>(ipc::DlssPreset::PresetM));
+    if (rawPreset == static_cast<int>(ipc::DlssPreset::PresetK) ||
+        rawPreset == static_cast<int>(ipc::DlssPreset::PresetL) ||
+        rawPreset == static_cast<int>(ipc::DlssPreset::PresetM)) {
+        s.dlssPreset = static_cast<uint32_t>(rawPreset);
+    } else {
+        s.dlssPreset = static_cast<uint32_t>(ipc::DlssPreset::PresetM);
+    }
     s.dlssSharpness = std::clamp(ReadIniFloat(iniPath_, L"DLSS", L"Sharpness", 0.0f), 0.0f, 1.0f);
     s.dlssAutoExposure = ReadIniInt(iniPath_, L"DLSS", L"AutoExposure", 1) != 0 ? 1u : 0u;
 

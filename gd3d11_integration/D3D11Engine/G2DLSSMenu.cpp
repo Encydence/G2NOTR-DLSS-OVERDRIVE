@@ -303,6 +303,8 @@ constexpr const char* kDlssMenuItemIds[] = {
     "MENUITEM_DLSS_ENABLE_CHOICE",
     "MENUITEM_DLSS_PRESET",
     "MENUITEM_DLSS_PRESET_CHOICE",
+    "MENUITEM_DLSS_MODEL",
+    "MENUITEM_DLSS_MODEL_CHOICE",
     "MENUITEM_DLSS_FG",
     "MENUITEM_DLSS_FG_CHOICE",
     "MENUITEM_DLSS_FGMULT",
@@ -324,20 +326,20 @@ constexpr const char* kDlssMenuItemIds[] = {
     "MENUITEM_DLSS_BACK"
 };
 
-// Virtual 8192x8192 layout coordinates for MENU_OPT_DLSS
-constexpr int kRowStartY = 1520;
-constexpr int kRowStepY  = 505;
+// Virtual 8192x8192 layout coordinates for MENU_OPT_DLSS (11 setting rows + Title + Back)
+constexpr int kRowStartY = 1400;
+constexpr int kRowStepY  = 475;
 constexpr int kLabelX    = 200;
-constexpr int kLabelW    = 5150;
-constexpr int kLabelH    = 430;
-constexpr int kCtrlX     = 5400;
-constexpr int kChoiceW   = 2580;
-constexpr int kChoiceH   = 360;
-constexpr int kSliderW   = 1280;
-constexpr int kSliderH   = 300;
-constexpr int kValX      = 6730;
-constexpr int kValW      = 1380;
-constexpr int kValH      = 420;
+constexpr int kLabelW    = 5050;
+constexpr int kLabelH    = 410;
+constexpr int kCtrlX     = 5300;
+constexpr int kChoiceW   = 2600;
+constexpr int kChoiceH   = 340;
+constexpr int kSliderW   = 1200;
+constexpr int kSliderH   = 285;
+constexpr int kValX      = 6560;
+constexpr int kValW      = 1360;
+constexpr int kValH      = 400;
 
 int RowY(int rowIndex) {
     return kRowStartY + rowIndex * kRowStepY;
@@ -372,6 +374,7 @@ G2DLSS_MenuSettings LoadCurrentSettings() {
         // Fallback defaults if bridge hasn't connected yet
         s.dlssEnabled        = 1;
         s.dlssPresetMode     = 2; // Quality
+        s.dlssModel          = 1; // M (DLSS 4.5)
         s.fgEnabled          = 1;
         s.fgMultiplier       = 2;
         s.reflexMode         = 2; // On+Boost
@@ -405,6 +408,14 @@ void SyncAllDlssMenuItems(bool redrawVisuals) {
     }
     G2SetDisabled(G2GetItemByName("MENUITEM_DLSS_PRESET"), !s.dlssEnabled, redrawVisuals);
     G2SetDisabled(G2GetItemByName("MENUITEM_DLSS_PRESET_CHOICE"), !s.dlssEnabled, redrawVisuals);
+
+    // 3. Upscaling Model (K / M / L)
+    if (void* c = G2GetItemByName("MENUITEM_DLSS_MODEL_CHOICE")) {
+        const int idx = std::clamp(static_cast<int>(s.dlssModel), 0, 2);
+        G2RefreshChoiceVisual(c, idx, redrawVisuals);
+    }
+    G2SetDisabled(G2GetItemByName("MENUITEM_DLSS_MODEL"), !s.dlssEnabled, redrawVisuals);
+    G2SetDisabled(G2GetItemByName("MENUITEM_DLSS_MODEL_CHOICE"), !s.dlssEnabled, redrawVisuals);
 
     // 3. DLSS Frame Generation (Off/On)
     if (void* c = G2GetItemByName("MENUITEM_DLSS_FG_CHOICE")) {
@@ -495,6 +506,8 @@ void OnDlssChoiceChanged(void* choiceItem) {
         s.dlssEnabled = (opt != 0) ? 1u : 0u;
     } else if (EqualsNoCase(id, "MENUITEM_DLSS_PRESET_CHOICE")) {
         s.dlssPresetMode = static_cast<uint32_t>(std::clamp(opt, 0, 4) + 1);
+    } else if (EqualsNoCase(id, "MENUITEM_DLSS_MODEL_CHOICE")) {
+        s.dlssModel = static_cast<uint32_t>(std::clamp(opt, 0, 2));
     } else if (EqualsNoCase(id, "MENUITEM_DLSS_FG_CHOICE")) {
         s.fgEnabled = (opt != 0) ? 1u : 0u;
         if (s.fgEnabled && s.reflexMode == 0u) {
@@ -628,7 +641,7 @@ void* CreateChoiceItem(const char* id, const char* optionsPipeSep, int rowIndex)
 
     FieldAt<int>(mem, kItemOff_Type)      = kMenuItemType_ChoiceBox;
     FieldAt<int>(mem, kItemOff_PosX)      = kCtrlX;
-    FieldAt<int>(mem, kItemOff_PosY)      = RowY(rowIndex) + 30;
+    FieldAt<int>(mem, kItemOff_PosY)      = RowY(rowIndex) + 25;
     FieldAt<int>(mem, kItemOff_DimX)      = kChoiceW;
     FieldAt<int>(mem, kItemOff_DimY)      = kChoiceH;
     FieldAt<int>(mem, kItemOff_ItemFlags) = kFlag_Chromakeyed | kFlag_Transparent | kFlag_TxtCenter;
@@ -648,7 +661,7 @@ void* CreateSliderItem(const char* id, int rowIndex) {
 
     FieldAt<int>(mem, kItemOff_Type)         = kMenuItemType_Slider;
     FieldAt<int>(mem, kItemOff_PosX)         = kCtrlX;
-    FieldAt<int>(mem, kItemOff_PosY)         = RowY(rowIndex) + 55;
+    FieldAt<int>(mem, kItemOff_PosY)         = RowY(rowIndex) + 50;
     FieldAt<int>(mem, kItemOff_DimX)         = kSliderW;
     FieldAt<int>(mem, kItemOff_DimY)         = kSliderH;
     FieldAt<int>(mem, kItemOff_ItemFlags)    = kFlag_Chromakeyed | kFlag_Transparent;
@@ -733,7 +746,7 @@ void* CreateDlssSubmenuItem(const char* id) {
     const char* tplBack  = "MENUITEM_OPT_BACK";         // native 20pt back button
 
     if (EqualsNoCase(id, "MENUITEM_DLSS_HEADLINE")) {
-        return CreateTextItem(id, tplHead, "DLSS OVERDRIVE", 0, 650, 8192, 750,
+        return CreateTextItem(id, tplHead, "DLSS OVERDRIVE", 0, 580, 8192, 700,
             kFlag_Chromakeyed | kFlag_Transparent | kFlag_TxtCenter);
     }
 
@@ -743,7 +756,7 @@ void* CreateDlssSubmenuItem(const char* id) {
     if (EqualsNoCase(id, "MENUITEM_DLSS_ENABLE")) {
         return CreateTextItem(id, tplLbl, "DLSS Upscaling", kLabelX, RowY(0), kLabelW, kLabelH,
             labelFlags, 0, "",
-            "NVIDIA DLSS 4.5 (Model M) Super Resolution & DLAA");
+            "NVIDIA DLSS Super Resolution & DLAA");
     }
     if (EqualsNoCase(id, "MENUITEM_DLSS_ENABLE_CHOICE")) {
         return CreateChoiceItem(id, "Off|On", 0);
@@ -753,99 +766,109 @@ void* CreateDlssSubmenuItem(const char* id) {
     if (EqualsNoCase(id, "MENUITEM_DLSS_PRESET")) {
         return CreateTextItem(id, tplLbl, "Upscaling Preset", kLabelX, RowY(1), kLabelW, kLabelH,
             labelFlags, 0, "",
-            "Internal render resolution preset for DLSS Model M");
+            "Internal render resolution preset for DLSS");
     }
     if (EqualsNoCase(id, "MENUITEM_DLSS_PRESET_CHOICE")) {
         return CreateChoiceItem(id, "DLAA|Quality|Balanced|Performance|Ultra Performance", 1);
     }
 
-    // Row 2: DLSS Frame Generation (On/Off)
+    // Row 2: Upscaling Model (K / M / L)
+    if (EqualsNoCase(id, "MENUITEM_DLSS_MODEL")) {
+        return CreateTextItem(id, tplLbl, "Upscaling Model", kLabelX, RowY(2), kLabelW, kLabelH,
+            labelFlags, 0, "",
+            "DLSS Transformer model: K (RTX 20/30) or M / L (RTX 40/50)");
+    }
+    if (EqualsNoCase(id, "MENUITEM_DLSS_MODEL_CHOICE")) {
+        return CreateChoiceItem(id, "K|M|L", 2);
+    }
+
+    // Row 3: DLSS Frame Generation (On/Off)
     if (EqualsNoCase(id, "MENUITEM_DLSS_FG")) {
-        return CreateTextItem(id, tplLbl, "DLSS Frame Generation", kLabelX, RowY(2), kLabelW, kLabelH,
+        return CreateTextItem(id, tplLbl, "DLSS Frame Generation", kLabelX, RowY(3), kLabelW, kLabelH,
             labelFlags, 0, "",
             "AI Frame Generation & Multi-Frame Generation");
     }
     if (EqualsNoCase(id, "MENUITEM_DLSS_FG_CHOICE")) {
-        return CreateChoiceItem(id, "Off|On", 2);
+        return CreateChoiceItem(id, "Off|On", 3);
     }
 
-    // Row 3: Frame Generation Mode (2x/3x/4x/5x/6x)
+    // Row 4: Frame Generation Mode (2x/3x/4x/5x/6x)
     if (EqualsNoCase(id, "MENUITEM_DLSS_FGMULT")) {
-        return CreateTextItem(id, tplLbl, "Frame Generation Mode", kLabelX, RowY(3), kLabelW, kLabelH,
+        return CreateTextItem(id, tplLbl, "Frame Generation Mode", kLabelX, RowY(4), kLabelW, kLabelH,
             labelFlags, 0, "",
             "Frame Generation multiplier (up to 6x on RTX 50)");
     }
     if (EqualsNoCase(id, "MENUITEM_DLSS_FGMULT_CHOICE")) {
         const G2DLSS_MenuSettings s = LoadCurrentSettings();
         const std::string opts = BuildFgModeOptionsString(s.maxFgMultiplier);
-        return CreateChoiceItem(id, opts.c_str(), 3);
+        return CreateChoiceItem(id, opts.c_str(), 4);
     }
 
-    // Row 4: NVIDIA Reflex (On/On+Boost if FG On; Off/On/On+Boost if FG Off)
+    // Row 5: NVIDIA Reflex (On/On+Boost if FG On; Off/On/On+Boost if FG Off)
     if (EqualsNoCase(id, "MENUITEM_DLSS_REFLEX")) {
-        return CreateTextItem(id, tplLbl, "NVIDIA Reflex", kLabelX, RowY(4), kLabelW, kLabelH,
+        return CreateTextItem(id, tplLbl, "NVIDIA Reflex", kLabelX, RowY(5), kLabelW, kLabelH,
             labelFlags, 0, "",
             "Low Latency mode (required when Frame Generation is On)");
     }
     if (EqualsNoCase(id, "MENUITEM_DLSS_REFLEX_CHOICE")) {
         const G2DLSS_MenuSettings s = LoadCurrentSettings();
-        return CreateChoiceItem(id, s.fgEnabled ? "On|On+Boost" : "Off|On|On+Boost", 4);
+        return CreateChoiceItem(id, s.fgEnabled ? "On|On+Boost" : "Off|On|On+Boost", 5);
     }
 
-    // Row 5: HDR (On/Off)
+    // Row 6: HDR (On/Off)
     if (EqualsNoCase(id, "MENUITEM_DLSS_HDR")) {
-        return CreateTextItem(id, tplLbl, "HDR", kLabelX, RowY(5), kLabelW, kLabelH,
+        return CreateTextItem(id, tplLbl, "HDR", kLabelX, RowY(6), kLabelW, kLabelH,
             labelFlags, 0, "",
             "Native High Dynamic Range display output");
     }
     if (EqualsNoCase(id, "MENUITEM_DLSS_HDR_CHOICE")) {
-        return CreateChoiceItem(id, "Off|On", 5);
+        return CreateChoiceItem(id, "Off|On", 6);
     }
 
-    // Row 6: Peak Brightness (slider 0..2000 nits, default 1000)
+    // Row 7: Peak Brightness (slider 0..2000 nits, default 1000)
     if (EqualsNoCase(id, "MENUITEM_DLSS_PEAK")) {
-        return CreateTextItem(id, tplLbl, "Peak Brightness", kLabelX, RowY(6), kLabelW, kLabelH,
+        return CreateTextItem(id, tplLbl, "Peak Brightness", kLabelX, RowY(7), kLabelW, kLabelH,
             labelFlags, 0, "",
             "Display peak HDR luminance (0 - 2000 nits)");
     }
     if (EqualsNoCase(id, "MENUITEM_DLSS_PEAK_SLIDER")) {
-        return CreateSliderItem(id, 6);
+        return CreateSliderItem(id, 7);
     }
     if (EqualsNoCase(id, "MENUITEM_DLSS_PEAK_VAL")) {
-        return CreateTextItem(id, tplLbl, "1000 nits", kValX, RowY(6) + 20, kValW, kValH, valFlags);
+        return CreateTextItem(id, tplLbl, "1000 nits", kValX, RowY(7) + 15, kValW, kValH, valFlags);
     }
 
-    // Row 7: Game Brightness (slider 0..2000 nits, default 200)
+    // Row 8: Game Brightness (slider 0..2000 nits, default 200)
     if (EqualsNoCase(id, "MENUITEM_DLSS_BRIGHT")) {
-        return CreateTextItem(id, tplLbl, "Game Brightness", kLabelX, RowY(7), kLabelW, kLabelH,
+        return CreateTextItem(id, tplLbl, "Game Brightness", kLabelX, RowY(8), kLabelW, kLabelH,
             labelFlags, 0, "",
             "HDR Paper White & UI brightness (0 - 2000 nits)");
     }
     if (EqualsNoCase(id, "MENUITEM_DLSS_BRIGHT_SLIDER")) {
-        return CreateSliderItem(id, 7);
+        return CreateSliderItem(id, 8);
     }
     if (EqualsNoCase(id, "MENUITEM_DLSS_BRIGHT_VAL")) {
-        return CreateTextItem(id, tplLbl, "200 nits", kValX, RowY(7) + 20, kValW, kValH, valFlags);
+        return CreateTextItem(id, tplLbl, "200 nits", kValX, RowY(8) + 15, kValW, kValH, valFlags);
     }
 
-    // Row 8: Color Space (HDR10 (PQ)/scRGB)
+    // Row 9: Color Space (HDR10 (PQ)/scRGB)
     if (EqualsNoCase(id, "MENUITEM_DLSS_CSPACE")) {
-        return CreateTextItem(id, tplLbl, "Color Space", kLabelX, RowY(8), kLabelW, kLabelH,
+        return CreateTextItem(id, tplLbl, "Color Space", kLabelX, RowY(9), kLabelW, kLabelH,
             labelFlags, 0, "",
             "HDR10 PQ (Rec.2020, recommended for FG) or scRGB FP16");
     }
     if (EqualsNoCase(id, "MENUITEM_DLSS_CSPACE_CHOICE")) {
-        return CreateChoiceItem(id, "HDR10 (PQ)|scRGB", 8);
+        return CreateChoiceItem(id, "HDR10 (PQ)|scRGB", 9);
     }
 
-    // Row 9: Tonemapping (ACES HDR/Neutral HDR)
+    // Row 10: Tonemapping (ACES HDR/Neutral HDR)
     if (EqualsNoCase(id, "MENUITEM_DLSS_TONEMAP")) {
-        return CreateTextItem(id, tplLbl, "Tonemapping", kLabelX, RowY(9), kLabelW, kLabelH,
+        return CreateTextItem(id, tplLbl, "Tonemapping", kLabelX, RowY(10), kLabelW, kLabelH,
             labelFlags, 0, "",
             "ACES HDR (filmic AP1) or Neutral HDR (hue-preserving)");
     }
     if (EqualsNoCase(id, "MENUITEM_DLSS_TONEMAP_CHOICE")) {
-        return CreateChoiceItem(id, "ACES HDR|Neutral HDR", 9);
+        return CreateChoiceItem(id, "ACES HDR|Neutral HDR", 10);
     }
 
     // Back button (automatically inherits localized Polish/English/German text from MENUITEM_OPT_BACK)
@@ -855,7 +878,7 @@ void* CreateDlssSubmenuItem(const char* id) {
             const char* loc = StrFieldAt(refBack, kItemOff_Text0).CStr();
             if (loc && loc[0]) backLabel = loc;
         }
-        return CreateTextItem(id, tplBack, backLabel, 1000, 6850, 6192, 550,
+        return CreateTextItem(id, tplBack, backLabel, 1000, 6880, 6192, 550,
             kFlag_Chromakeyed | kFlag_Transparent | kFlag_Selectable | kFlag_TxtCenter,
             kSelAction_Back, "");
     }

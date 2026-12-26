@@ -504,8 +504,14 @@ bool StreamlineEngine::EvaluateDlssSuperResolution(
         return false;
     }
 
-    // Exclusively use DLSS 4.5 Transformer Preset M across all modes
-    const sl::DLSSPreset preset = ToSlDlssPreset(ipc::DlssPreset::PresetM);
+    // Selectable DLSS Transformer model: K (11, RTX 20/30), M (13, RTX 40/50), L (12, RTX 40/50)
+    ipc::DlssPreset selectedPreset = ipc::DlssPreset::PresetM;
+    if (settings.dlssPreset == static_cast<uint32_t>(ipc::DlssPreset::PresetK)) {
+        selectedPreset = ipc::DlssPreset::PresetK;
+    } else if (settings.dlssPreset == static_cast<uint32_t>(ipc::DlssPreset::PresetL)) {
+        selectedPreset = ipc::DlssPreset::PresetL;
+    }
+    const sl::DLSSPreset preset = ToSlDlssPreset(selectedPreset);
     const uint32_t effectivePresetU32 = static_cast<uint32_t>(preset);
 
     // Match sl::DLSSMode strictly to the actual incoming renderWidth/outputWidth ratio so

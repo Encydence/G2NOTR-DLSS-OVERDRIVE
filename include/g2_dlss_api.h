@@ -80,6 +80,7 @@ typedef struct G2DLSS_Telemetry {
 typedef struct G2DLSS_MenuSettings {
     uint32_t dlssEnabled;        // 0 = Off, 1 = On
     uint32_t dlssPresetMode;     // 1=DLAA, 2=Quality, 3=Balanced, 4=Performance, 5=Ultra Performance
+    uint32_t dlssModel;          // 0=K (RTX 20/30), 1=M (RTX 40/50, default), 2=L (RTX 40/50)
     uint32_t fgEnabled;          // 0 = Off, 1 = On
     uint32_t fgMultiplier;       // 2..6 (clamped to maxFgMultiplier)
     uint32_t reflexMode;         // 0=Off (only when fgEnabled==0), 1=On, 2=On+Boost
