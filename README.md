@@ -133,16 +133,16 @@ Open **Main Menu** or press **`ESC`** in-game → **Options** → **DLSS Overdri
 1. **Disable Stock GD3D11 in Mod Launcher**:
    - In the Steam Workshop Mod Launcher, **uncheck** the stock *D3D11 Renderer* mod so it does not override our patched `ddraw.dll`.
    - Keep all your other Steam Workshop mods (**Union**, **zMiscUtils**, texture packs, overhauls) enabled as usual.
-   - Make sure the `GD3D11\` shader/data folder (from SaiyansKing's GD3D11 release) is present inside `Gothic II\System\`.
-2. **Deploy Mod Files** into `<Steam>\steamapps\common\Gothic II\System\`:
+2. **Extract the Release Archive** into `<Steam>\steamapps\common\Gothic II\System\`:
    ```text
    Gothic II\System\
    ├── Gothic2.exe
-   ├── GD3D11\                        <-- Stock GD3D11 shader & data folder
+   ├── GD3D11\                        <-- GD3D11 shaders & data folder (bundled)
    ├── ddraw.dll                      <-- Patched SaiyansKing GD3D11 (Win32)
    ├── G2_DLSS_Bridge32.dll           <-- 32-bit WDDM GPU Bridge
    ├── G2_DLSS_Host64.exe             <-- 64-bit D3D12 Streamline & HDR Host
    ├── G2NOTR_DLSS_OVERDRIVE.ini      <-- Configuration (auto-saved from in-game menu)
+   ├── download_streamline.bat        <-- 1-click official NVIDIA Streamline downloader
    └── streamline\
        ├── sl.interposer.dll
        ├── sl.common.dll
@@ -151,7 +151,10 @@ Open **Main Menu** or press **`ESC`** in-game → **Options** → **DLSS Overdri
        ├── sl.reflex.dll
        └── sl.pcl.dll
    ```
-3. **Recommended Settings**:
+3. **Install Official NVIDIA Streamline Runtime DLLs**:
+   - **Automatic (1-click, recommended):** double-click **`download_streamline.bat`** inside `Gothic II\System\` — it automatically fetches the latest official release from [NVIDIA-RTX/Streamline Releases](https://github.com/NVIDIA-RTX/Streamline/releases) and extracts all required DLLs directly into `Gothic II\System\streamline\`.
+   - **Manual:** download the latest `streamline-sdk-v*.zip` from [NVIDIA-RTX/Streamline Releases](https://github.com/NVIDIA-RTX/Streamline/releases) and copy the `bin/x64/` DLLs listed above into `Gothic II\System\streamline\`.
+4. **Recommended Settings**:
    - Launch Gothic 2 via **Steam Mod Launcher** in **Borderless Windowed** mode.
    - For **G-Sync / VRR + Frame Generation**: keep `VSync=0` in `G2NOTR_DLSS_OVERDRIVE.ini` and enable **G-Sync + V-Sync ON** in NVIDIA App / NVIDIA Control Panel.
 
