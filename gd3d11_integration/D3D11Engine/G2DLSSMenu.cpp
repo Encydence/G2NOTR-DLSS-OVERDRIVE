@@ -55,6 +55,8 @@ constexpr uintptr_t kAddr_zCMenuItemChoice_Toggle  = 0x004E4080;
 constexpr uintptr_t kAddr_zCMenuItemChoice_Resize  = 0x004E4B30;
 constexpr uintptr_t kAddr_zCMenuItemChoice_Draw    = 0x004E4C00;
 
+constexpr uintptr_t kAddr_zCView_SetFont           = 0x007A9920;
+
 constexpr size_t kSizeof_zCMenuItemText   = 0x434;
 constexpr size_t kSizeof_zCMenuItemSlider = 0x41C;
 constexpr size_t kSizeof_zCMenuItemChoice = 0x418;
@@ -89,6 +91,11 @@ constexpr size_t kItemOff_UserString0     = 0x304; // zSTRING[4]
 constexpr size_t kItemOff_HideIfOptSec    = 0x35C; // zSTRING
 constexpr size_t kItemOff_HideIfOpt       = 0x370; // zSTRING
 constexpr size_t kItemOff_RefCtr          = 0x388; // int
+constexpr size_t kItemOff_InnerWindow     = 0x38C; // zCView* m_pInnerWindow
+constexpr size_t kItemOff_Font            = 0x390; // zCFont* m_pFont
+constexpr size_t kItemOff_FontHi          = 0x394; // zCFont* m_pFontHi
+constexpr size_t kItemOff_FontSel         = 0x398; // zCFont* m_pFontSel
+constexpr size_t kItemOff_FontDis         = 0x39C; // zCFont* m_pFontDis
 constexpr size_t kItemOff_Id              = 0x3BC; // zSTRING
 
 // Subclass field offsets
@@ -335,11 +342,11 @@ constexpr int kLabelH    = 410;
 constexpr int kCtrlX     = 5300;
 constexpr int kChoiceW   = 2600;
 constexpr int kChoiceH   = 340;
-constexpr int kSliderW   = 1200;
+constexpr int kSliderW   = 1480;
 constexpr int kSliderH   = 285;
-constexpr int kValX      = 6560;
-constexpr int kValW      = 1360;
-constexpr int kValH      = 400;
+constexpr int kValX      = 6860;
+constexpr int kValW      = 1040;
+constexpr int kValH      = 280;
 
 int RowY(int rowIndex) {
     return kRowStartY + rowIndex * kRowStepY;
@@ -591,6 +598,33 @@ void ApplyScriptTemplateAndReset(void* item, const char* id, const char* templat
     }
 }
 
+void G2ApplySmallFont(void* item) {
+    if (!item) return;
+    // Inherit Gothic 2's authentic 10pt value font (font_old_10_white.tga) from our Choice box
+    // without pulling in ChoiceBox's backPic border texture!
+    void* fontSrc = G2GetItemByName("MENUITEM_DLSS_ENABLE_CHOICE");
+    if (!fontSrc) fontSrc = G2GetItemByName("MENUITEM_GAME_SUB_TITLES_CHOICE");
+
+    const char* smallFontName = "FONT_OLD_10_WHITE.TGA";
+    if (fontSrc) {
+        const char* srcName = StrFieldAt(fontSrc, kItemOff_FontName).CStr();
+        if (srcName && srcName[0]) {
+            smallFontName = srcName;
+        }
+        FieldAt<void*>(item, kItemOff_Font)    = FieldAt<void*>(fontSrc, kItemOff_Font);
+        FieldAt<void*>(item, kItemOff_FontHi)  = FieldAt<void*>(fontSrc, kItemOff_FontHi);
+        FieldAt<void*>(item, kItemOff_FontSel) = FieldAt<void*>(fontSrc, kItemOff_FontSel);
+        FieldAt<void*>(item, kItemOff_FontDis) = FieldAt<void*>(fontSrc, kItemOff_FontDis);
+    }
+
+    StrFieldAt(item, kItemOff_FontName).Assign(smallFontName);
+    G2ZString zFont(smallFontName);
+    reinterpret_cast<void(__thiscall*)(void*, const G2ZString&)>(kAddr_zCView_SetFont)(item, zFont);
+    if (void* inner = FieldAt<void*>(item, kItemOff_InnerWindow)) {
+        reinterpret_cast<void(__thiscall*)(void*, const G2ZString&)>(kAddr_zCView_SetFont)(inner, zFont);
+    }
+}
+
 void* CreateTextItem(
     const char* id,
     const char* templateItem,
@@ -599,7 +633,8 @@ void* CreateTextItem(
     int flags,
     int selAction = 0,
     const char* selActionStr = "",
-    const char* infoHint = "") {
+    const char* infoHint = "",
+    bool useSmallFont = false) {
     void* mem = G2Alloc(kSizeof_zCMenuItemText);
     if (!mem) return nullptr;
     G2ZString zId(id);
@@ -622,10 +657,16 @@ void* CreateTextItem(
     if (infoHint && infoHint[0]) {
         StrFieldAt(mem, kItemOff_Text1).Assign(infoHint);
     }
+    if (useSmallFont) {
+        G2ApplySmallFont(mem);
+    }
 
     // Populate BOTH m_parText[0] AND m_listLines[0] before InitView/InitMenuItem!
     G2SetText(mem, text, false);
     G2InitViewAndMenuItem(mem);
+    if (useSmallFont) {
+        G2ApplySmallFont(mem);
+    }
     // Re-apply SetText after InitMenuItem so zCMenuItemText::m_fullText / m_listLines reflect our string
     G2SetText(mem, text, false);
     return mem;
@@ -835,7 +876,8 @@ void* CreateDlssSubmenuItem(const char* id) {
         return CreateSliderItem(id, 7);
     }
     if (EqualsNoCase(id, "MENUITEM_DLSS_PEAK_VAL")) {
-        return CreateTextItem(id, tplLbl, "1000 nits", kValX, RowY(7) + 15, kValW, kValH, valFlags);
+        return CreateTextItem(id, tplLbl, "1000 nits", kValX, RowY(7) + 90, kValW, kValH,
+            valFlags, 0, "", "", true);
     }
 
     // Row 8: Game Brightness (slider 0..2000 nits, default 200)
@@ -848,7 +890,8 @@ void* CreateDlssSubmenuItem(const char* id) {
         return CreateSliderItem(id, 8);
     }
     if (EqualsNoCase(id, "MENUITEM_DLSS_BRIGHT_VAL")) {
-        return CreateTextItem(id, tplLbl, "200 nits", kValX, RowY(8) + 15, kValW, kValH, valFlags);
+        return CreateTextItem(id, tplLbl, "200 nits", kValX, RowY(8) + 90, kValW, kValH,
+            valFlags, 0, "", "", true);
     }
 
     // Row 9: Color Space (HDR10 (PQ)/scRGB)
