@@ -12,11 +12,13 @@
 
 #include <Windows.h>
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <unordered_map>
 
 namespace {
 
@@ -99,6 +101,7 @@ constexpr size_t kItemOff_FontDis         = 0x39C; // zCFont* m_pFontDis
 constexpr size_t kItemOff_Id              = 0x3BC; // zSTRING
 
 // Subclass field offsets
+constexpr size_t kTextOff_Mode            = 0x408; // int m_mode (0 = singleline, 1 = enum, 2 = multiline)
 constexpr size_t kChoiceOff_Option        = 0x40C; // int option
 constexpr size_t kChoiceOff_OptionStart   = 0x410; // int optionStart
 constexpr size_t kSliderOff_SlideStep     = 0x40C; // int slideStep
@@ -239,7 +242,38 @@ void G2PtrArrayPushBack(G2ZPtrArray& arr, void* val) {
     G2PtrArrayInsertAt(arr, arr.numInArray, val);
 }
 
+std::string ToUpperAscii(const char* s) {
+    std::string out;
+    if (!s) return out;
+    out.reserve(std::strlen(s));
+    for (; *s; ++s) {
+        out.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(*s))));
+    }
+    return out;
+}
+
+// Local exact registry for all MENUITEM_OPT_DLSS / MENUITEM_DLSS_* items.
+// ZenGin's zCMenuItem::GetByName binary-searches a sorted zCArraySort<zCMenuItem*>,
+// which misses items whose id was reassigned after SetByScript(templateName).
+std::unordered_map<std::string, void*> g_ourMenuItems;
+
+void* G2FindOurItem(const char* name) {
+    if (!name || !name[0]) return nullptr;
+    auto it = g_ourMenuItems.find(ToUpperAscii(name));
+    return (it != g_ourMenuItems.end()) ? it->second : nullptr;
+}
+
+void G2RegisterOurItem(const char* name, void* item) {
+    if (!name || !name[0] || !item) return;
+    // Hold 1 stable reference so our menu items never dangle across menu reopens
+    ++FieldAt<int>(item, kItemOff_RefCtr);
+    g_ourMenuItems[ToUpperAscii(name)] = item;
+}
+
 void* G2GetItemByName(const char* name) {
+    if (void* ours = G2FindOurItem(name)) {
+        return ours;
+    }
     G2ZString zs(name);
     return reinterpret_cast<void*(__cdecl*)(const G2ZString&)>(kAddr_zCMenuItem_GetByName)(zs);
 }
@@ -664,6 +698,9 @@ void* CreateTextItem(
     // Populate BOTH m_parText[0] AND m_listLines[0] before InitView/InitMenuItem!
     G2SetText(mem, text, false);
     G2InitViewAndMenuItem(mem);
+    // Ensure single-line text mode (0) so SetText() always replaces the string verbatim
+    // rather than treating the input as an enum index into m_fullText.
+    FieldAt<int>(mem, kTextOff_Mode) = 0;
     if (useSmallFont) {
         G2ApplySmallFont(mem);
     }
@@ -1091,16 +1128,19 @@ void* __cdecl Hook_zCMenuItem_Create(const G2ZString& name) {
         return g_origItemCreate(name);
     }
 
-    // Reuse cached item in ZenGin's itemList (mirroring native zCMenuItem::Create refcount bump)
-    if (void* existing = G2GetItemByName(id)) {
+    // Reuse cached item from our exact registry (avoids ZenGin's binary search on unsorted itemList)
+    if (void* existing = G2FindOurItem(id)) {
         ++FieldAt<int>(existing, kItemOff_RefCtr);
         return existing;
     }
 
-    if (EqualsNoCase(id, kItemId_OptDlss)) {
-        return CreateOptDlssEntry(g_activeOptionsMenuForCreate);
+    void* created = EqualsNoCase(id, kItemId_OptDlss)
+        ? CreateOptDlssEntry(g_activeOptionsMenuForCreate)
+        : CreateDlssSubmenuItem(id);
+    if (created) {
+        G2RegisterOurItem(id, created);
     }
-    return CreateDlssSubmenuItem(id);
+    return created;
 }
 
 int __fastcall Hook_zCMenuItemChoice_ToggleValue(void* self, void* /*edx*/, int step, int loop) {
