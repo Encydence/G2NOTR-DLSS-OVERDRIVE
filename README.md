@@ -92,6 +92,10 @@ All settings are integrated directly into Gothic 2's authentic in-game **Options
 
 Open **Main Menu** or press **`ESC`** in-game → **Options** → **DLSS Overdrive**. Every change takes effect live and saves automatically to `G2NOTR_DLSS_OVERDRIVE.ini`:
 
+<p align="center">
+  <img src="./assets/menu-screenshot.jpg" alt="G2NOTR-DLSS-OVERDRIVE Native In-Game Options Menu" width="760" />
+</p>
+
 | Setting | Options | Default | Notes |
 | --- | --- | --- | --- |
 | **DLSS Upscaling** | `Off` / `On` | `On` | Master toggle for DLSS Super Resolution & DLAA |
